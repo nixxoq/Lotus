@@ -1,0 +1,38 @@
+[package]
+name = "kb_server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.0"
+authors = ["KnowledgeBase Team"]
+description = "Self-hostable backend service for synchronization and collaboration"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+tokio = { version = "1.45", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+ring = "0.17"
+rusqlite = { version = "0.40", features = ["bundled", "backup", "blob"] }
+uuid = { version = "1.26", features = ["v4", "v7", "serde"] }
+hex = "0.4"
+base64 = "0.22"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+yrs = { version = "0.28.0", features = ["sync"] }
+unicode-normalization = "=0.1.26"
+unicode-casefold = "=0.2.0"
+
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+http-body-util = "0.1"
+tokio-tungstenite = "0.29"
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
