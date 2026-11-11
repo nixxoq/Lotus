@@ -1,0 +1,17 @@
+/build/
+/build_*/
+/build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/CMakeUserPresets.json
+/compile_commands.json
+/Testing/
+target/
+__pycache__/
+*.py[cod]
+
+/.omx/
+/analysis/
+/demo/
+/shared/ffi_spike/
+/docs/implementation_plan.gemini.md
