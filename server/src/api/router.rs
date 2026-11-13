@@ -1,10 +1,19 @@
 use crate::api::handlers_auth::{login, register};
 use crate::api::handlers_device::{create_device_challenge, list_devices, register_device};
 use crate::api::handlers_health::health_check;
+use crate::api::handlers_sync::{
+    compact_document, download_delta_chunk, download_snapshot_chunk, pull_deltas, push_delta,
+    push_delta_chunk,
+};
+use crate::api::handlers_vault::{
+    add_member, create_vault, delete_document, list_documents, list_vaults, remove_member,
+    rename_document, upsert_document,
+};
+use crate::api::live;
 use crate::api::state::AppState;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
@@ -25,10 +34,44 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/devices", get(list_devices))
         .layer(DefaultBodyLimit::max(64 * 1024)); // 64 KB limit for device endpoints
 
+    let sync_routes: Router<AppState> = Router::new()
+        .route("/api/v1/vaults", post(create_vault).get(list_vaults))
+        .route("/api/v1/vaults/{vault_id}/members", post(add_member))
+        .route(
+            "/api/v1/vaults/{vault_id}/members/{user_id}",
+            axum::routing::delete(remove_member),
+        )
+        .route("/api/v1/vaults/{vault_id}/live", get(live::upgrade))
+        .route(
+            "/api/v1/vaults/{vault_id}/documents",
+            post(upsert_document).get(list_documents),
+        )
+        .route(
+            "/api/v1/documents/{document_id}",
+            patch(rename_document).delete(delete_document),
+        )
+        .route(
+            "/api/v1/sync/delta-chunks",
+            post(push_delta_chunk).layer(DefaultBodyLimit::max(1500000)),
+        )
+        .route(
+            "/api/v1/sync/delta-chunks/{document_id}/{delta_id}",
+            get(download_delta_chunk),
+        )
+        .route("/api/v1/sync/deltas", post(push_delta))
+        .route("/api/v1/sync/deltas/{document_id}", get(pull_deltas))
+        .route("/api/v1/sync/compact/{document_id}", post(compact_document))
+        .route(
+            "/api/v1/sync/snapshot-chunks/{document_id}/{snapshot_id}",
+            get(download_snapshot_chunk),
+        )
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024)); // 10 MB payload ceiling for sync
+
     Router::new()
         .route("/health", get(health_check))
         .merge(auth_routes)
         .merge(device_routes)
+        .merge(sync_routes)
         .layer(cors)
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request| {

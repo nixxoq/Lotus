@@ -3,8 +3,9 @@ use axum::http::{Request, StatusCode, header};
 use base64::Engine;
 use http_body_util::BodyExt;
 use kb_server::api::models::{
-    AuthResponse, DeviceResponse, HealthResponse, LoginRequest, RegisterDeviceRequest,
-    RegisterRequest,
+    AddMemberRequest, AuthResponse, DeviceResponse, HealthResponse, LoginRequest,
+    RegisterDeviceRequest, RegisterRequest, SyncPullResponse, SyncPushRequest,
+    UpsertDocumentRequest, VaultResponse,
 };
 use kb_server::api::{AppState, create_router};
 use kb_server::config::ServerConfig;
@@ -292,6 +293,579 @@ async fn test_device_registration_with_ed25519_signatures() {
         serde_json::from_slice(&list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(dev_list.len(), 1);
     assert_eq!(dev_list[0].id, "dev_laptop_alpha");
+}
+
+#[tokio::test]
+async fn test_vault_and_crdt_delta_sync_flow() {
+    let app = test_app().await;
+
+    // Register user
+    let reg_req = RegisterRequest {
+        username: "SyncUser".to_string(),
+        password: "SyncUserPassword123!".to_string(),
+        device_name: None,
+    };
+    let reg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&reg_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let auth: AuthResponse =
+        serde_json::from_slice(&reg_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+
+    // Create vault
+    let vault_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/vaults")
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "name": "Primary Vault" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(vault_resp.status(), StatusCode::CREATED);
+    let vault: VaultResponse =
+        serde_json::from_slice(&vault_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(vault.name, "Primary Vault");
+
+    // List vaults
+    let list_vaults_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/vaults")
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_vaults_resp.status(), StatusCode::OK);
+    let vaults: Vec<VaultResponse> = serde_json::from_slice(
+        &list_vaults_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(vaults.len(), 1);
+
+    // Create document in vault
+    let doc_id = Uuid::new_v4();
+    let doc_req = kb_server::api::models::UpsertDocumentRequest {
+        id: Some(doc_id),
+        path: "Guides/Architecture.md".to_string(),
+        clock_vector_base64: None,
+    };
+
+    let doc_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/vaults/{}/documents", vault.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&doc_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(doc_resp.status(), StatusCode::CREATED);
+
+    // Verify non-existent document delta push is rejected with 404
+    let bad_push_req = SyncPushRequest {
+        document_id: Uuid::new_v4(),
+        client_id: 42,
+        clock: 1,
+        delta_base64: base64::engine::general_purpose::STANDARD.encode(vec![1, 2, 3]),
+        idempotency_key: None,
+    };
+    let bad_push_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/deltas")
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&bad_push_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_push_resp.status(), StatusCode::NOT_FOUND);
+
+    // Push valid CRDT delta
+    let delta_payload = vec![1, 2, 3, 4, 5, 6, 7, 8];
+    let push_req = SyncPushRequest {
+        document_id: doc_id,
+        client_id: 42,
+        clock: 1,
+        delta_base64: base64::engine::general_purpose::STANDARD.encode(&delta_payload),
+        idempotency_key: None,
+    };
+
+    let push_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/deltas")
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&push_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(push_resp.status(), StatusCode::CREATED);
+
+    // Pull CRDT deltas
+    let pull_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/sync/deltas/{doc_id}?after_id=0"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pull_resp.status(), StatusCode::OK);
+    let pull_data: SyncPullResponse =
+        serde_json::from_slice(&pull_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(pull_data.document_id, doc_id);
+    assert_eq!(pull_data.deltas.len(), 1);
+    assert_eq!(pull_data.deltas[0].client_id, 42);
+    assert_eq!(pull_data.deltas[0].clock, 1);
+    assert!(!pull_data.has_more);
+}
+
+#[tokio::test]
+async fn test_api_vault_authorization_and_cross_user_isolation() {
+    let app = test_app().await;
+
+    // 1. Register Alice and Bob
+    let reg_alice = RegisterRequest {
+        username: "AliceRBAC".to_string(),
+        password: "AlicePassword123!".to_string(),
+        device_name: None,
+    };
+    let alice_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&reg_alice).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let alice_auth: AuthResponse =
+        serde_json::from_slice(&alice_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+
+    let reg_bob = RegisterRequest {
+        username: "BobAttacker".to_string(),
+        password: "BobPassword123!".to_string(),
+        device_name: None,
+    };
+    let bob_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&reg_bob).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bob_auth: AuthResponse =
+        serde_json::from_slice(&bob_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+
+    // 2. Alice creates private vault
+    let vault_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/vaults")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", alice_auth.token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "name": "Alice Private Vault" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(vault_resp.status(), StatusCode::CREATED);
+    let vault: VaultResponse =
+        serde_json::from_slice(&vault_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+
+    // 3. Bob attempts to list documents in Alice's vault -> 401 Unauthorized
+    let bob_list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/vaults/{}/documents", vault.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_list_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Bob attempts to create a document in Alice's vault -> 401 Unauthorized
+    let doc_id = Uuid::new_v4();
+    let doc_req = UpsertDocumentRequest {
+        id: Some(doc_id),
+        path: "Secrets/Financials.md".to_string(),
+        clock_vector_base64: None,
+    };
+    let bob_doc_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/vaults/{}/documents", vault.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&doc_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_doc_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Alice creates the document legitimately
+    let alice_doc_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/vaults/{}/documents", vault.id))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", alice_auth.token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&doc_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(alice_doc_resp.status(), StatusCode::CREATED);
+
+    // 6. Bob attempts to push a delta to Alice's document -> 401 Unauthorized
+    let push_req = SyncPushRequest {
+        document_id: doc_id,
+        client_id: 666,
+        clock: 1,
+        delta_base64: base64::engine::general_purpose::STANDARD.encode(vec![99, 98, 97]),
+        idempotency_key: None,
+    };
+    let bob_push_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/deltas")
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&push_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_push_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 7. Bob attempts to pull deltas for Alice's document -> 401 Unauthorized
+    let bob_pull_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/sync/deltas/{doc_id}?after_id=0"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_pull_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 8. Alice adds Bob as a 'viewer'
+    let add_member_req = AddMemberRequest {
+        user_id: bob_auth.user_id,
+        role: "viewer".to_string(),
+    };
+    let add_member_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/vaults/{}/members", vault.id))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", alice_auth.token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&add_member_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_member_resp.status(), StatusCode::NO_CONTENT);
+
+    // 9. Viewer Bob CAN now list documents and pull deltas
+    let bob_viewer_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/vaults/{}/documents", vault.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_viewer_list.status(), StatusCode::OK);
+
+    let bob_viewer_pull = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/sync/deltas/{doc_id}?after_id=0"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_viewer_pull.status(), StatusCode::OK);
+
+    // Viewer Bob CANNOT modify document or push deltas
+    let bob_viewer_push = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/deltas")
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&push_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_viewer_push.status(), StatusCode::UNAUTHORIZED);
+
+    // 10. Alice promotes Bob to 'editor'
+    let promote_req = AddMemberRequest {
+        user_id: bob_auth.user_id,
+        role: "editor".to_string(),
+    };
+    let promote_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/vaults/{}/members", vault.id))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", alice_auth.token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&promote_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(promote_resp.status(), StatusCode::NO_CONTENT);
+
+    // Editor Bob CAN push deltas
+    let bob_editor_push = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/deltas")
+                .header(header::AUTHORIZATION, format!("Bearer {}", bob_auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&push_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_editor_push.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn test_api_crdt_delta_bounded_pagination() {
+    let app = test_app().await;
+
+    // Register user
+    let reg_req = RegisterRequest {
+        username: "PaginationTester".to_string(),
+        password: "Password123!".to_string(),
+        device_name: None,
+    };
+    let reg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&reg_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let auth: AuthResponse =
+        serde_json::from_slice(&reg_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+
+    // Create vault and document
+    let vault_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/vaults")
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "name": "Paging Vault" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let vault: VaultResponse =
+        serde_json::from_slice(&vault_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+
+    let doc_id = Uuid::new_v4();
+    let doc_req = UpsertDocumentRequest {
+        id: Some(doc_id),
+        path: "PagedNotes.md".to_string(),
+        clock_vector_base64: None,
+    };
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/vaults/{}/documents", vault.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&doc_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // Push 3 deltas
+    for i in 1..=3 {
+        let push_req = SyncPushRequest {
+            document_id: doc_id,
+            client_id: 100,
+            clock: i,
+            delta_base64: base64::engine::general_purpose::STANDARD.encode(vec![i as u8]),
+            idempotency_key: None,
+        };
+        let p_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sync/deltas")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&push_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(p_resp.status(), StatusCode::CREATED);
+    }
+
+    // Page 1: limit = 2
+    let page1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/sync/deltas/{doc_id}?after_id=0&limit=2"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page1_resp.status(), StatusCode::OK);
+    let page1_data: SyncPullResponse =
+        serde_json::from_slice(&page1_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(page1_data.deltas.len(), 2);
+    assert!(page1_data.has_more, "Page 1 should indicate has_more=true");
+
+    let last_id = page1_data.deltas[1].id;
+
+    // Page 2: limit = 2, after_id = last_id
+    let page2_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/sync/deltas/{doc_id}?after_id={last_id}&limit=2"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page2_resp.status(), StatusCode::OK);
+    let page2_data: SyncPullResponse =
+        serde_json::from_slice(&page2_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(page2_data.deltas.len(), 1);
+    assert!(
+        !page2_data.has_more,
+        "Page 2 should indicate has_more=false"
+    );
 }
 
 #[tokio::test]
