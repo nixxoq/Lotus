@@ -1,3 +1,4 @@
+use crate::api::handlers_attachment;
 use crate::api::handlers_auth::{login, register};
 use crate::api::handlers_device::{create_device_challenge, list_devices, register_device};
 use crate::api::handlers_health::health_check;
@@ -67,11 +68,29 @@ pub fn create_router(state: AppState) -> Router {
         )
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024)); // 10 MB payload ceiling for sync
 
+    let attachment_routes: Router<AppState> = Router::new()
+        .route(
+            "/api/v1/vaults/{vault_id}/attachments",
+            post(handlers_attachment::start).get(handlers_attachment::list),
+        )
+        .route(
+            "/api/v1/vaults/{vault_id}/attachments/{attachment_id}",
+            get(handlers_attachment::metadata).delete(handlers_attachment::cancel),
+        )
+        .route(
+            "/api/v1/vaults/{vault_id}/attachments/{attachment_id}/chunks",
+            axum::routing::put(handlers_attachment::upload)
+                .get(handlers_attachment::download)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024));
+
     Router::new()
         .route("/health", get(health_check))
         .merge(auth_routes)
         .merge(device_routes)
         .merge(sync_routes)
+        .merge(attachment_routes)
         .layer(cors)
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request| {

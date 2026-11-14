@@ -1,3 +1,4 @@
+pub mod handlers_attachment;
 pub mod handlers_auth;
 pub mod handlers_device;
 pub mod handlers_health;
