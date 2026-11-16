@@ -91,6 +91,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(device_routes)
         .merge(sync_routes)
         .merge(attachment_routes)
+        .merge(super::history::routes())
         .layer(cors)
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request| {
