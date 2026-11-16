@@ -5,6 +5,7 @@ pub mod handlers_health;
 pub mod handlers_sync;
 pub mod handlers_vault;
 mod history;
+mod invites;
 mod live;
 pub mod middleware;
 pub mod models;

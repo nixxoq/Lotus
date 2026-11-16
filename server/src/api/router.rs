@@ -37,7 +37,10 @@ pub fn create_router(state: AppState) -> Router {
 
     let sync_routes: Router<AppState> = Router::new()
         .route("/api/v1/vaults", post(create_vault).get(list_vaults))
-        .route("/api/v1/vaults/{vault_id}/members", post(add_member))
+        .route(
+            "/api/v1/vaults/{vault_id}/members",
+            post(add_member).get(super::invites::list_members),
+        )
         .route(
             "/api/v1/vaults/{vault_id}/members/{user_id}",
             axum::routing::delete(remove_member),
@@ -92,6 +95,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(sync_routes)
         .merge(attachment_routes)
         .merge(super::history::routes())
+        .merge(super::invites::routes())
         .layer(cors)
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request| {
