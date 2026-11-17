@@ -1,0 +1,22 @@
+[package]
+name = "core_engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.0"
+authors = ["KnowledgeBase Team"]
+description = "Production C++/Rust FFI engine for Yrs CRDT integration"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "core_engine"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+yrs = { version = "0.28.0", features = ["sync"] }
+thiserror = "2.0"
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
