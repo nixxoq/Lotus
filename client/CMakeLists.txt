@@ -13,6 +13,8 @@ add_library(client_core STATIC
     src/core/file_watcher.cpp
     include/core/vault.hpp
     src/core/vault.cpp
+    include/core/obsidian_migration.hpp
+    src/core/obsidian_migration.cpp
 )
 
 target_include_directories(client_core PUBLIC include)
