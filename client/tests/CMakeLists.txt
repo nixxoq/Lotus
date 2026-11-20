@@ -1,3 +1,45 @@
+add_executable(test_roundtrip
+    test_roundtrip.cpp
+)
+
+target_include_directories(test_roundtrip PRIVATE
+    ../include
+)
+
+target_compile_definitions(test_roundtrip PRIVATE
+    TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+)
+
+target_link_libraries(test_roundtrip PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Test
+)
+
+add_test(NAME test_roundtrip COMMAND test_roundtrip)
+set_tests_properties(test_roundtrip PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_watcher
+    test_watcher.cpp
+)
+
+target_include_directories(test_watcher PRIVATE
+    ../include
+)
+
+target_link_libraries(test_watcher PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Test
+)
+
+add_test(NAME test_watcher COMMAND test_watcher)
+set_tests_properties(test_watcher PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_fts_sync
     test_fts_sync.cpp
 )
@@ -17,6 +59,25 @@ target_link_libraries(test_fts_sync PRIVATE
 
 add_test(NAME test_fts_sync COMMAND test_fts_sync)
 set_tests_properties(test_fts_sync PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_preview
+    test_preview.cpp
+)
+
+target_include_directories(test_preview PRIVATE
+    ../include
+)
+
+target_link_libraries(test_preview PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Test
+)
+
+add_test(NAME test_preview COMMAND test_preview)
+set_tests_properties(test_preview PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_graph
     test_graph.cpp
