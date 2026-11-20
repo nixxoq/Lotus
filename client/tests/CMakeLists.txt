@@ -18,6 +18,26 @@ target_link_libraries(test_fts_sync PRIVATE
 add_test(NAME test_fts_sync COMMAND test_fts_sync)
 set_tests_properties(test_fts_sync PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_graph
+    test_graph.cpp
+)
+
+target_include_directories(test_graph PRIVATE
+    ../include
+)
+
+target_link_libraries(test_graph PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Sql
+    Qt6::Test
+)
+
+add_test(NAME test_graph COMMAND test_graph)
+set_tests_properties(test_graph PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_migration
     test_migration.cpp
 )

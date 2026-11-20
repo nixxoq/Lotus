@@ -20,6 +20,10 @@ add_library(client_core STATIC
     src/index/markdown_parser.cpp
     include/index/database.hpp
     src/index/database.cpp
+    include/ui/graph_layout.hpp
+    src/ui/graph_layout.cpp
+    include/ui/graph_view.hpp
+    src/ui/graph_view.cpp
     include/core/obsidian_migration.hpp
     src/core/obsidian_migration.cpp
 )
