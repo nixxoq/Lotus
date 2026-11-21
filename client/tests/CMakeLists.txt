@@ -118,7 +118,7 @@ target_link_libraries(test_migration PRIVATE
 add_test(NAME test_migration COMMAND test_migration)
 set_tests_properties(test_migration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-foreach(test_name test_markdown_links)
+foreach(test_name test_credentials test_markdown_links)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${test_name}.cpp")
         add_executable(${test_name} ${test_name}.cpp)
         target_link_libraries(${test_name} PRIVATE client_core Qt6::Test)

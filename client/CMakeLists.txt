@@ -1,4 +1,4 @@
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Test Sql)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Test Sql Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-0.1)
 include(cmake/MathText.cmake)
@@ -59,6 +59,9 @@ add_library(client_core STATIC
     src/core/obsidian_migration.cpp
     include/sync/core_engine.h
     include/sync/document_handle.hpp
+    src/sync/invite_link.cpp
+    include/sync/credential_store.hpp
+    src/sync/credential_store.cpp
     include/ui/workspace_theme.hpp
     src/ui/workspace_theme.cpp
     include/ui/vault_preview.hpp
@@ -77,6 +80,7 @@ target_link_libraries(client_core PUBLIC
     Qt6::Gui
     Qt6::Widgets
     Qt6::Sql
+    Qt6::Network
     ${CORE_ENGINE_LIB}
     PkgConfig::YAML
     JKQTPlotter6::JKQTMathText6
