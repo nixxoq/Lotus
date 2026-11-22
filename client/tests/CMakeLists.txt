@@ -118,6 +118,37 @@ target_link_libraries(test_migration PRIVATE
 add_test(NAME test_migration COMMAND test_migration)
 set_tests_properties(test_migration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_library(sample_plugin MODULE
+    sample_plugin.c
+)
+
+target_include_directories(sample_plugin PRIVATE
+    ../include
+)
+
+add_executable(test_plugin
+    test_plugin.cpp
+)
+
+target_include_directories(test_plugin PRIVATE
+    ../include
+)
+
+target_compile_definitions(test_plugin PRIVATE
+    SAMPLE_PLUGIN_PATH="$<TARGET_FILE:sample_plugin>"
+)
+
+target_link_libraries(test_plugin PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Test
+)
+
+add_dependencies(test_plugin sample_plugin)
+
+add_test(NAME test_plugin COMMAND test_plugin)
+set_tests_properties(test_plugin PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_sync
     test_sync.cpp
 )

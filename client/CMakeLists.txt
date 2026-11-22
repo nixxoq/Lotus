@@ -58,6 +58,9 @@ add_library(client_core STATIC
     src/ui/editor_context_menu.cpp
     include/core/obsidian_migration.hpp
     src/core/obsidian_migration.cpp
+    include/plugin/kb_plugin_api.h
+    include/plugin/plugin_manager.hpp
+    src/plugin/plugin_manager.cpp
     include/sync/core_engine.h
     include/sync/document_handle.hpp
     include/sync/change_queue.hpp
@@ -103,6 +106,7 @@ target_link_libraries(client_core PUBLIC
     Qt6::Network
     Qt6::WebSockets
     ${CORE_ENGINE_LIB}
+    ${CMAKE_DL_LIBS}
     Threads::Threads
     PkgConfig::YAML
     JKQTPlotter6::JKQTMathText6
