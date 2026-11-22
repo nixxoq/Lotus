@@ -118,7 +118,28 @@ target_link_libraries(test_migration PRIVATE
 add_test(NAME test_migration COMMAND test_migration)
 set_tests_properties(test_migration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-foreach(test_name test_credentials test_markdown_links)
+add_executable(test_sync
+    test_sync.cpp
+)
+
+target_include_directories(test_sync PRIVATE
+    ../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/ffi/include
+)
+
+target_link_libraries(test_sync PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Sql
+    Qt6::Network
+    Qt6::Test
+    Threads::Threads
+)
+
+add_test(NAME test_sync COMMAND test_sync)
+set_tests_properties(test_sync PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+foreach(test_name test_http_transport test_credentials test_sync_session test_markdown_links test_attachment_sync)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${test_name}.cpp")
         add_executable(${test_name} ${test_name}.cpp)
         target_link_libraries(${test_name} PRIVATE client_core Qt6::Test)
@@ -126,6 +147,9 @@ foreach(test_name test_credentials test_markdown_links)
         set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 endforeach()
+
+target_link_options(test_sync_session PRIVATE -Wl,--wrap=openat)
+target_link_options(test_attachment_sync PRIVATE -Wl,--wrap=fsync)
 
 add_executable(test_atomic_file test_atomic_file.cpp)
 target_link_libraries(test_atomic_file PRIVATE client_core Qt6::Test)

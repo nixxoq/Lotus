@@ -1,4 +1,5 @@
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Test Sql Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Test Sql Network WebSockets)
+find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-0.1)
 include(cmake/MathText.cmake)
@@ -59,7 +60,26 @@ add_library(client_core STATIC
     src/core/obsidian_migration.cpp
     include/sync/core_engine.h
     include/sync/document_handle.hpp
+    include/sync/change_queue.hpp
+    src/sync/change_queue.cpp
+    include/sync/note_history.hpp
+    src/sync/note_history.cpp
+    include/sync/checkpoint_recovery.hpp
+    src/sync/checkpoint_recovery.cpp
+    include/sync/sync_session.hpp
+    src/sync/sync_session.cpp
+    include/sync/sync_engine.hpp
+    src/sync/sync_engine.cpp
+    include/sync/sync_worker.hpp
+    src/sync/sync_worker.cpp
+    include/sync/live_channel.hpp
+    src/sync/live_channel.cpp
+    include/sync/http_transport.hpp
+    src/sync/http_transport.cpp
     src/sync/invite_link.cpp
+    include/sync/attachment_types.hpp
+    include/sync/attachment_sync.hpp
+    src/sync/attachment_sync.cpp
     include/sync/credential_store.hpp
     src/sync/credential_store.cpp
     include/ui/workspace_theme.hpp
@@ -81,7 +101,9 @@ target_link_libraries(client_core PUBLIC
     Qt6::Widgets
     Qt6::Sql
     Qt6::Network
+    Qt6::WebSockets
     ${CORE_ENGINE_LIB}
+    Threads::Threads
     PkgConfig::YAML
     JKQTPlotter6::JKQTMathText6
     m
