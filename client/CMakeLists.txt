@@ -55,6 +55,10 @@ add_library(client_core STATIC
     src/ui/graph_layout.cpp
     include/ui/graph_view.hpp
     src/ui/graph_view.cpp
+    include/core/fuzzy_matcher.hpp
+    src/core/fuzzy_matcher.cpp
+    include/ui/command_palette.hpp
+    src/ui/command_palette.cpp
     src/ui/editor_context_menu.cpp
     include/core/obsidian_migration.hpp
     src/core/obsidian_migration.cpp
@@ -87,8 +91,24 @@ add_library(client_core STATIC
     src/sync/credential_store.cpp
     include/ui/workspace_theme.hpp
     src/ui/workspace_theme.cpp
+    src/ui/main_window_workspace.cpp
+    src/ui/main_window_sharing.cpp
+    src/ui/main_window_inspector.cpp
+    src/ui/main_window_search.cpp
+    src/ui/main_window_link_completion.cpp
+    src/ui/main_window_history.cpp
+    src/ui/main_window_organization.cpp
+    include/ui/vault_search.hpp
+    src/ui/vault_search.cpp
+    include/ui/main_window.hpp
+    src/ui/main_window.cpp
     include/ui/vault_preview.hpp
     src/ui/vault_preview.cpp
+    include/ui/live_preview.hpp
+    src/ui/live_preview.cpp
+    src/ui/live_preview_tables.cpp
+    include/ui/peer_overlay.hpp
+    src/ui/peer_overlay.cpp
 )
 
 add_dependencies(client_core cargo_core_engine)
@@ -111,6 +131,23 @@ target_link_libraries(client_core PUBLIC
     PkgConfig::YAML
     JKQTPlotter6::JKQTMathText6
     m
+)
+
+add_executable(vault_slice
+    src/main.cpp
+)
+
+target_include_directories(vault_slice PRIVATE
+    include
+)
+
+target_link_libraries(vault_slice PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Sql
+    Qt6::Network
 )
 
 add_subdirectory(tests)

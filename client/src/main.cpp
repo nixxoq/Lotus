@@ -1,0 +1,56 @@
+#include "ui/main_window.hpp"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QFile>
+#include <QTimer>
+#include <cstdlib>
+#include <string>
+
+int main(int argc, char *argv[]) {
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    const char *wld = getenv("WAYLAND_DISPLAY");
+    bool has_wayland = false;
+    if (xdg && wld) {
+        QString sock = QString::fromUtf8(xdg) + QStringLiteral("/") + QString::fromUtf8(wld);
+        has_wayland = QFile::exists(sock);
+    }
+    const char *dpy = getenv("DISPLAY");
+    bool has_x11 = (dpy && *dpy != '\0');
+
+    if (!has_wayland) {
+        unsetenv("WAYLAND_DISPLAY");
+    }
+    if (!has_wayland && !has_x11) {
+        setenv("QT_QPA_PLATFORM", "offscreen", 1);
+    }
+
+    QApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("LocalFirstKB"));
+    app.setApplicationVersion(QStringLiteral("0.1.0"));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("Local-First Knowledge Base Native Desktop Client"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addOption(QCommandLineOption(QStringLiteral("join-url"), QStringLiteral("Open a Live Share invite."),
+                                        QStringLiteral("url")));
+    parser.addPositionalArgument(QStringLiteral("vault"), QStringLiteral("Optional initial vault directory to open."));
+
+    parser.process(app);
+
+    QString initial_vault;
+    const QStringList args = parser.positionalArguments();
+    if (!args.isEmpty()) {
+        initial_vault = args.first();
+    }
+
+    ui::MainWindow window(initial_vault);
+    window.show();
+    if (parser.isSet("join-url")) {
+        const auto link = parser.value("join-url");
+        QTimer::singleShot(0, &window, [&window, link] { window.joinSharedVault(link); });
+    }
+
+    return app.exec();
+}

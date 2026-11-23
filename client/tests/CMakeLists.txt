@@ -99,6 +99,25 @@ target_link_libraries(test_graph PRIVATE
 add_test(NAME test_graph COMMAND test_graph)
 set_tests_properties(test_graph PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_command_palette
+    test_command_palette.cpp
+)
+
+target_include_directories(test_command_palette PRIVATE
+    ../include
+)
+
+target_link_libraries(test_command_palette PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Test
+)
+
+add_test(NAME test_command_palette COMMAND test_command_palette)
+set_tests_properties(test_command_palette PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_migration
     test_migration.cpp
 )
@@ -170,7 +189,7 @@ target_link_libraries(test_sync PRIVATE
 add_test(NAME test_sync COMMAND test_sync)
 set_tests_properties(test_sync PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-foreach(test_name test_http_transport test_credentials test_sync_session test_markdown_links test_attachment_sync)
+foreach(test_name test_editor_sync test_http_transport test_credentials test_sync_session test_checkpoint_recovery test_markdown_links test_attachment_sync)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${test_name}.cpp")
         add_executable(${test_name} ${test_name}.cpp)
         target_link_libraries(${test_name} PRIVATE client_core Qt6::Test)
@@ -179,7 +198,9 @@ foreach(test_name test_http_transport test_credentials test_sync_session test_ma
     endif()
 endforeach()
 
+target_link_options(test_checkpoint_recovery PRIVATE -Wl,--wrap=renameat2 -Wl,--wrap=fsync)
 target_link_options(test_sync_session PRIVATE -Wl,--wrap=openat)
+target_link_options(test_editor_sync PRIVATE -Wl,--wrap=fstatat -Wl,--wrap=write)
 target_link_options(test_attachment_sync PRIVATE -Wl,--wrap=fsync)
 
 add_executable(test_atomic_file test_atomic_file.cpp)
@@ -188,3 +209,8 @@ target_link_options(test_atomic_file PRIVATE
     -Wl,--wrap=renameat2 -Wl,--wrap=fsync -Wl,--wrap=close -Wl,--wrap=write)
 add_test(NAME test_atomic_file COMMAND test_atomic_file)
 set_tests_properties(test_atomic_file PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_workspace test_workspace.cpp)
+target_link_libraries(test_workspace PRIVATE client_core Qt6::Test)
+add_test(NAME test_workspace COMMAND test_workspace)
+set_tests_properties(test_workspace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
