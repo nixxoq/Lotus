@@ -189,7 +189,57 @@ target_link_libraries(test_sync PRIVATE
 add_test(NAME test_sync COMMAND test_sync)
 set_tests_properties(test_sync PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-foreach(test_name test_editor_sync test_http_transport test_credentials test_sync_session test_checkpoint_recovery test_markdown_links test_attachment_sync)
+set(KB_SERVER_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../server/target/release/kb_server")
+
+file(GLOB_RECURSE KB_SERVER_RUST_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../server/src/*.rs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../server/tests/*.rs"
+)
+set(KB_SERVER_DEPS
+    ${KB_SERVER_RUST_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../server/Cargo.toml"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../server/Cargo.lock"
+)
+
+add_custom_command(
+    OUTPUT ${KB_SERVER_BIN}
+    COMMAND cargo build --release --offline
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../server"
+    DEPENDS ${KB_SERVER_DEPS}
+    COMMENT "Compiling Rust kb_server release binary"
+)
+add_custom_target(cargo_kb_server DEPENDS ${KB_SERVER_BIN})
+
+add_executable(test_real_sync
+    test_real_sync.cpp
+)
+
+target_include_directories(test_real_sync PRIVATE
+    ../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/ffi/include
+)
+
+target_compile_definitions(test_real_sync PRIVATE
+    KB_SERVER_BIN="${KB_SERVER_BIN}"
+)
+
+target_link_libraries(test_real_sync PRIVATE
+    client_core
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Sql
+    Qt6::Network
+    Qt6::Test
+    Threads::Threads
+)
+
+add_dependencies(test_real_sync cargo_kb_server)
+
+add_test(NAME test_real_sync COMMAND test_real_sync)
+set_tests_properties(test_real_sync PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+foreach(test_name test_editor_sync test_http_transport test_credentials test_sync_session test_checkpoint_recovery test_markdown_links test_attachment_sync test_note_history)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${test_name}.cpp")
         add_executable(${test_name} ${test_name}.cpp)
         target_link_libraries(${test_name} PRIVATE client_core Qt6::Test)
@@ -197,6 +247,9 @@ foreach(test_name test_editor_sync test_http_transport test_credentials test_syn
         set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 endforeach()
+
+target_compile_definitions(test_note_history PRIVATE KB_SERVER_BIN="${KB_SERVER_BIN}")
+add_dependencies(test_note_history cargo_kb_server)
 
 target_link_options(test_checkpoint_recovery PRIVATE -Wl,--wrap=renameat2 -Wl,--wrap=fsync)
 target_link_options(test_sync_session PRIVATE -Wl,--wrap=openat)
@@ -209,6 +262,7 @@ target_link_options(test_atomic_file PRIVATE
     -Wl,--wrap=renameat2 -Wl,--wrap=fsync -Wl,--wrap=close -Wl,--wrap=write)
 add_test(NAME test_atomic_file COMMAND test_atomic_file)
 set_tests_properties(test_atomic_file PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 
 add_executable(test_workspace test_workspace.cpp)
 target_link_libraries(test_workspace PRIVATE client_core Qt6::Test)
