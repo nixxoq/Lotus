@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LocalFirstKB
+Comment=Open Live Share invitations
+Exec=vault_slice --join-url %u
+Terminal=false
+NoDisplay=true
+Categories=Office;
+MimeType=x-scheme-handler/localfirstkb;

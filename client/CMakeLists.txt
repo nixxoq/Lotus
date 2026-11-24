@@ -151,3 +151,10 @@ target_link_libraries(vault_slice PRIVATE
 )
 
 add_subdirectory(tests)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(GNUInstallDirs)
+    install(TARGETS vault_slice RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES packaging/localfirstkb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    set_target_properties(vault_slice PROPERTIES INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+endif()
