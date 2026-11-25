@@ -1,1 +1,3 @@
 /client/tests/fixtures/** -text -whitespace
+/tools/build.sh text eol=lf
+/tools/build.bat text eol=crlf
