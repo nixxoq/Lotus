@@ -152,6 +152,9 @@ target_link_libraries(vault_slice PRIVATE
 
 add_subdirectory(tests)
 
+add_executable(attachment_demo EXCLUDE_FROM_ALL tools/attachment_demo.cpp)
+target_link_libraries(attachment_demo PRIVATE client_core)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(GNUInstallDirs)
     install(TARGETS vault_slice RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
