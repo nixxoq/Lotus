@@ -4,8 +4,11 @@
 #include "core/markdown_renderer.hpp"
 #include <QHash>
 #include <QTextBrowser>
+#include <optional>
 
 namespace ui {
+
+class GeoGebraWidget;
 
 class VaultPreviewBrowser : public QTextBrowser {
     Q_OBJECT
@@ -14,20 +17,40 @@ public:
     explicit VaultPreviewBrowser(QWidget *parent = nullptr);
     core::MarkdownRenderMap renderMarkdown(const QString &markdown, qsizetype reveal = -1);
 
+    void setGeoGebraEditable(bool editable);
+    void setGeoGebraLivePreviewMode(bool livePreview);
+    QString resolveAttachmentPath(const QString &target, bool wikilink) const;
+    std::optional<core::GeoGebraSpec> focusedGeoGebraSpec() const;
+
 signals:
     void calloutFoldChanged();
+    void geoGebraSaveRequested(const core::GeoGebraSpec &spec, const QByteArray &ggbBytes);
+    void geoGebraExportRequested(const core::GeoGebraSpec &spec, const QByteArray &ggbBytes);
+    void geoGebraRevealCodeRequested(qsizetype sourceBegin);
+    void geoGebraMetadataChanged(const core::GeoGebraSpec &spec);
+    void geoGebraConvertToLatexRequested(const core::GeoGebraSpec &spec);
 
 public:
     void setNote(const QString &root, const QString &relative_path);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     QVariant loadResource(int type, const QUrl &name) override;
 
 private:
+    void syncGeoGebraWidgets(const core::MarkdownRenderMap &map);
+    void positionGeoGebraWidgets();
+
     core::Vault m_vault;
     QString m_note;
     QHash<QString, bool> m_callouts;
+    QList<core::GeoGebraSpec> m_geogebraBlocks;
+    QList<QString> m_geogebraKeys;
+    QHash<QString, GeoGebraWidget *> m_geogebraWidgets;
+    bool m_geogebraEditable{false};
+    bool m_geogebraLivePreview{false};
 };
 
 } // namespace ui
