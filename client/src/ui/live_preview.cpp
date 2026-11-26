@@ -1,5 +1,6 @@
 #include "ui/editor_context_menu.hpp"
 #include "ui/workspace_theme.hpp"
+#include "core/geogebra_block.hpp"
 #include <QPointer>
 #include "ui/live_preview.hpp"
 #include "index/markdown_parser.hpp"
@@ -12,6 +13,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QScopedValueRollback>
 #include <QScrollBar>
@@ -28,6 +30,7 @@ LivePreview::LivePreview(QPlainTextEdit *source, QWidget *parent)
     setAcceptDrops(false);
     viewport()->setAcceptDrops(false);
     setUndoRedoEnabled(false);
+    setGeoGebraLivePreviewMode(true);
     m_preedit->setTextFormat(Qt::PlainText);
     m_preedit->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_preedit->setStyleSheet(QStringLiteral("background: palette(base); border-bottom: 1px solid palette(highlight);"));
@@ -54,11 +57,16 @@ LivePreview::LivePreview(QPlainTextEdit *source, QWidget *parent)
         emit sourceSelectionChanged();
     });
     connect(this, &VaultPreviewBrowser::calloutFoldChanged, this, &LivePreview::invalidateProjection);
+    connect(this, &VaultPreviewBrowser::geoGebraRevealCodeRequested, this, [this](qsizetype sourceBegin) {
+        setSourceSelection(int(sourceBegin), int(sourceBegin));
+        setFocus();
+    });
     setupTableTools();
 }
 
 void LivePreview::setEditable(bool editable) {
     if (isReadOnly() != !editable) setReadOnly(!editable);
+    setGeoGebraEditable(editable);
     setTextInteractionFlags(editable ? Qt::TextEditorInteraction | Qt::LinksAccessibleByMouse : Qt::TextBrowserInteraction);
     if (!editable) cancelTableDrag();
     refreshTableTools();
@@ -311,8 +319,103 @@ QVariant LivePreview::inputMethodQuery(Qt::InputMethodQuery query) const {
     }
 }
 
+std::optional<QPair<qsizetype, qsizetype>> LivePreview::formulaRangeAtViewportPos(const QPoint &pos) const {
+    const int docPos = cursorForPosition(pos).position();
+    for (const int probe : {docPos, docPos - 1}) {
+        if (probe < 0 || probe >= document()->characterCount()) continue;
+        QTextCursor c(document());
+        c.setPosition(probe);
+        c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        const auto img = c.charFormat().toImageFormat();
+        if (img.isValid() && img.name().startsWith(QStringLiteral("kb-math:/"))) {
+            for (const auto &span : m_map.spans) {
+                if (span.documentBegin <= probe && probe < span.documentEnd) {
+                    return qMakePair(span.begin, span.end);
+                }
+            }
+        }
+    }
+    const qsizetype srcPos = m_map.sourcePosition(docPos);
+    if (const auto match = core::findFormulaOrGeoGebraAt(m_markdown, srcPos)) {
+        if (match->kind == core::FormulaSpanMatch::Kind::InlineMath ||
+            match->kind == core::FormulaSpanMatch::Kind::DisplayMath) {
+            return qMakePair(match->begin, match->end);
+        }
+    }
+    return std::nullopt;
+}
+
+void LivePreview::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && !isReadOnly() && !m_composing) {
+        const int maxDist = qMax(8, QApplication::startDragDistance());
+        const bool withinInterval = m_clickTimer.isValid() && m_clickTimer.elapsed() <= QApplication::doubleClickInterval();
+        const bool withinDist = (event->pos() - m_clickOrigin).manhattanLength() <= maxDist;
+        if (m_clickStage == 2 && withinInterval && withinDist) {
+            auto range = formulaRangeAtViewportPos(event->pos());
+            if (!range && m_pendingFormulaBegin >= 0) {
+                const qsizetype mid = (m_pendingFormulaBegin + m_pendingFormulaEnd) / 2;
+                if (const auto fallback = core::findFormulaOrGeoGebraAt(m_markdown, mid)) {
+                    if (fallback->kind == core::FormulaSpanMatch::Kind::InlineMath ||
+                        fallback->kind == core::FormulaSpanMatch::Kind::DisplayMath) {
+                        range = qMakePair(fallback->begin, fallback->end);
+                    }
+                }
+            }
+            m_clickStage = 0;
+            m_pendingFormulaBegin = -1;
+            m_pendingFormulaEnd = -1;
+            if (range) {
+                refresh();
+                const auto fEdit = core::buildToggleFormulaGeoGebraEdit(m_markdown, range->first, range->second);
+                if (fEdit.isValid()) {
+                    emit tableEditRequested(m_projectedRevision,
+                                            core::TableEdit{{{fEdit.position, fEdit.removed, fEdit.inserted}}, fEdit.caret});
+                    event->accept();
+                    return;
+                }
+            }
+        } else {
+            m_clickStage = 1;
+            m_clickTimer.restart();
+            m_clickOrigin = event->pos();
+            const auto range = formulaRangeAtViewportPos(event->pos());
+            m_pendingFormulaBegin = range ? range->first : -1;
+            m_pendingFormulaEnd = range ? range->second : -1;
+        }
+    }
+    VaultPreviewBrowser::mousePressEvent(event);
+}
+
+void LivePreview::mouseDoubleClickEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && !isReadOnly() && !m_composing) {
+        const int maxDist = qMax(8, QApplication::startDragDistance());
+        if (m_clickStage == 1 && m_clickTimer.isValid() &&
+            m_clickTimer.elapsed() <= QApplication::doubleClickInterval() &&
+            (event->pos() - m_clickOrigin).manhattanLength() <= maxDist) {
+            m_clickStage = 2;
+            m_clickTimer.restart();
+            if (m_pendingFormulaBegin < 0) {
+                if (const auto range = formulaRangeAtViewportPos(event->pos())) {
+                    m_pendingFormulaBegin = range->first;
+                    m_pendingFormulaEnd = range->second;
+                }
+            }
+        } else {
+            m_clickStage = 0;
+        }
+    }
+    VaultPreviewBrowser::mouseDoubleClickEvent(event);
+}
+
 void LivePreview::insertFromMimeData(const QMimeData *data) {
-    if (canInsertFromMimeData(data)) replaceSelection(data->text());
+    if (!canInsertFromMimeData(data)) return;
+    const QString text = data->text();
+    if (const auto wrapped = core::tryWrapPastedFormula(
+            text, m_source->toPlainText(), m_selection.selectionStart(), m_selection.selectionEnd())) {
+        replaceSelection(*wrapped);
+        return;
+    }
+    replaceSelection(text);
 }
 
 bool LivePreview::canInsertFromMimeData(const QMimeData *data) const {

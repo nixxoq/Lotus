@@ -4,11 +4,13 @@
 #include "editor/markdown_editor.hpp"
 #include "core/atomic_file.hpp"
 #include "core/file_watcher.hpp"
+#include "core/geogebra_block.hpp"
 #include "ui/workspace_theme.hpp"
 
 #include <QFile>
 #include <QFileInfo>
 #include <QKeyEvent>
+#include <QMimeData>
 #include <QFontDatabase>
 #include <QCryptographicHash>
 #include <QSignalBlocker>
@@ -327,6 +329,20 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *event) {
         return;
     }
     event->accept();
+}
+
+void MarkdownEditor::insertFromMimeData(const QMimeData *source) {
+    if (!isReadOnly() && source && source->hasText()) {
+        const QTextCursor cursor = textCursor();
+        if (const auto wrapped = core::tryWrapPastedFormula(
+                source->text(), toPlainText(), cursor.selectionStart(), cursor.selectionEnd())) {
+            QTextCursor editCursor = textCursor();
+            editCursor.insertText(*wrapped);
+            setTextCursor(editCursor);
+            return;
+        }
+    }
+    QPlainTextEdit::insertFromMimeData(source);
 }
 
 void MarkdownEditor::contextMenuEvent(QContextMenuEvent *event) {

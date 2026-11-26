@@ -1,4 +1,5 @@
 #include "ui/editor_context_menu.hpp"
+#include "core/geogebra_block.hpp"
 
 #include <QColor>
 #include <QIcon>
@@ -254,6 +255,22 @@ void addMarkdownActions(QMenu &menu, const QString &source, qsizetype begin, qsi
     insert->addAction(QObject::tr("Math block"), insert, [=] {
         block(QStringLiteral("$$\n") + selected + QStringLiteral("\n$$"), 3);
     });
+    insert->addAction(QObject::tr("GeoGebra graph"), insert, [=] {
+        const auto body = selected.trimmed().isEmpty() ? QStringLiteral("f(x) = sin(x)") : selected.trimmed();
+        const auto text = QStringLiteral("```geogebra app=graphing height=420\n") + body + QStringLiteral("\n```");
+        block(text, text.size());
+    });
+    if (const auto formulaMatch = core::findFormulaOrGeoGebraAt(source, begin, end)) {
+        const bool toGeoGebra = formulaMatch->kind != core::FormulaSpanMatch::Kind::GeoGebraFence;
+        menu.addAction(toGeoGebra ? QObject::tr("Convert formula to GeoGebra graph")
+                                  : QObject::tr("Convert GeoGebra block to LaTeX formula"),
+                       &menu, [=] {
+            const auto fEdit = core::buildToggleFormulaGeoGebraEdit(source, begin, end);
+            if (fEdit.isValid()) {
+                submit({{{fEdit.position, fEdit.removed, fEdit.inserted}}, fEdit.caret});
+            }
+        });
+    }
     menu.addSeparator();
 }
 
