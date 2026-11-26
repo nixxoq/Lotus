@@ -1,6 +1,7 @@
 #include <QtTest>
 #include "core/geogebra_block.hpp"
 #include "core/markdown_renderer.hpp"
+#include "core/math_render.hpp"
 #include "core/table_edit.hpp"
 #include "ui/vault_preview.hpp"
 #include <QDir>
@@ -659,6 +660,52 @@ void TestPreview::geoGebraFormulaToggleAndPasteDetection() {
         QVERIFY(backEdit.isValid());
         note = applyEdit(note, backEdit);
         QCOMPARE(note, QStringLiteral("Текст $y = x^2$ конец"));
+    }
+
+    // Live GeoGebra edits (e.g. sin -> cos + adding graphs & integrals) override stale # latex.
+    {
+        QString note = QStringLiteral("```geogebra app=graphing height=420\n# latex: f(x) = \\sin(x)\nf(x) = sin(x)\n```");
+        QTextDocument doc;
+        const auto map = core::MarkdownRenderer::renderDocument(doc, note);
+        QCOMPARE(map.geogebraBlocks.size(), 1);
+
+        auto editedSpec = map.geogebraBlocks.first();
+        editedSpec.liveObjects = {
+            {QStringLiteral("f"), QStringLiteral("function"), QString(), QStringLiteral("f(x) = cos(x)"), QString()},
+            {QStringLiteral("g"), QStringLiteral("function"), QString(), QStringLiteral("g(x) = x² - 1"), QString()},
+            {QStringLiteral("a"), QStringLiteral("numeric"), QStringLiteral("Integral(f, 0, pi / 2)"),
+             QStringLiteral("a = 1"), QStringLiteral("Integral(f, 0, pi / 2)")}
+        };
+        const auto backEdit = core::buildGeoGebraToLatexEdit(note, editedSpec);
+        QVERIFY(backEdit.isValid());
+        const QString result = applyEdit(note, backEdit);
+        QVERIFY2(!result.contains(QStringLiteral("\\sin(x)")), qPrintable(result));
+        QVERIFY2(result.contains(QStringLiteral("\\begin{aligned}")), qPrintable(result));
+        QVERIFY2(result.contains(QStringLiteral("f(x) = \\cos(x) \\\\")), qPrintable(result));
+        QVERIFY2(result.contains(QStringLiteral("g(x) = x^2 - 1 \\\\")), qPrintable(result));
+        QVERIFY2(result.contains(QStringLiteral("a = \\int_{0}^{\\frac{\\pi}{2}} \\cos(x)\\, dx = 1")), qPrintable(result));
+        QVERIFY2(result.contains(QStringLiteral("\\end{aligned}")), qPrintable(result));
+
+        const QString innerLatex = result.mid(2, result.size() - 4).trimmed();
+        QVERIFY2(core::renderMath(innerLatex, QColor(Qt::white), 18).has_value(),
+                 qPrintable(innerLatex));
+
+        const auto roundTripCmds = core::latexToGeoGebraCommands(innerLatex);
+        QCOMPARE(roundTripCmds.size(), 3);
+        QCOMPARE(roundTripCmds[0], QStringLiteral("f(x) = cos(x)"));
+        QCOMPARE(roundTripCmds[1], QStringLiteral("g(x) = x^2 - 1"));
+        QCOMPARE(roundTripCmds[2], QStringLiteral("a = Integral(cos(x), 0, ((pi)/(2)))"));
+    }
+
+    // Indefinite integral formatting + round-trip.
+    {
+        const QString indef = core::geoGebraObjectsToLatex({
+            {QStringLiteral("F"), QStringLiteral("function"), QStringLiteral("Integral(cos(x))"),
+             QStringLiteral("F(x) = sin(x)"), QStringLiteral("Integral(cos(x))")}
+        });
+        QCOMPARE(indef, QStringLiteral("F = \\int \\cos(x)\\, dx"));
+        QVERIFY(core::renderMath(indef, QColor(Qt::white), 18).has_value());
+        QCOMPARE(core::latexToGeoGebraCommands(indef), QStringList({QStringLiteral("F = Integral(cos(x))")}));
     }
 }
 

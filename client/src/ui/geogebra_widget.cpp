@@ -196,7 +196,7 @@ void GeoGebraWidget::setupUi() {
     m_latexButton->setObjectName(QStringLiteral("geogebraLatexButton"));
     m_latexButton->setText(tr("LaTeX"));
     m_latexButton->setToolTip(tr("Switch back to LaTeX formula (Ctrl+Shift+G)"));
-    connect(m_latexButton, &QToolButton::clicked, this, [this] { emit convertToLatexRequested(m_spec); });
+    connect(m_latexButton, &QToolButton::clicked, this, [this] { triggerConvertToLatex(); });
     hbar->addWidget(m_latexButton);
 
     m_codeButton = new QToolButton(header);
@@ -569,6 +569,15 @@ void GeoGebraWidget::injectConfiguration() {
     m_webView->page()->runJavaScript(QStringLiteral("window.lotusInitApplet(%1);").arg(json));
 }
 
+void GeoGebraWidget::triggerConvertToLatex() {
+    if (!m_editable) return;
+    if (m_appletReady && m_spec.kind == core::GeoGebraSpec::Kind::FencedBlock) {
+        requestExport(PendingAction::ConvertToLatex);
+    } else {
+        emit convertToLatexRequested(m_spec);
+    }
+}
+
 void GeoGebraWidget::requestExport(PendingAction action) {
     if (!m_appletReady) return;
     m_pendingAction = action;
@@ -594,18 +603,57 @@ void GeoGebraWidget::handleConsoleEvent(const QString &message) {
         const auto base64 = payload.value(QStringLiteral("base64")).toString();
         const auto ggbBytes = QByteArray::fromBase64(base64.toLatin1());
         if (base64.isEmpty() || ggbBytes.isEmpty()) {
-            m_statusLabel->setText(tr("Export failed"));
+            if (action == PendingAction::ConvertToLatex) {
+                emit convertToLatexRequested(m_spec);
+            } else {
+                m_statusLabel->setText(tr("Export failed"));
+            }
             return;
         }
         auto updated = m_spec;
         updated.stateBase64 = base64;
-        if (updated.commands.isEmpty()) {
-            const auto cmdArray = payload.value(QStringLiteral("commands")).toArray();
-            for (const auto &item : cmdArray) {
-                const auto cmd = item.toString().trimmed();
-                if (!cmd.isEmpty()) updated.commands.append(cmd);
+
+        QList<core::GeoGebraObjectInfo> liveObjects;
+        const auto objArray = payload.value(QStringLiteral("objects")).toArray();
+        for (const auto &item : objArray) {
+            const auto obj = item.toObject();
+            core::GeoGebraObjectInfo info;
+            info.name = obj.value(QStringLiteral("name")).toString().trimmed();
+            info.type = obj.value(QStringLiteral("type")).toString().trimmed();
+            info.definition = obj.value(QStringLiteral("definition")).toString().trimmed();
+            info.value = obj.value(QStringLiteral("value")).toString().trimmed();
+            info.command = obj.value(QStringLiteral("command")).toString().trimmed();
+            if (!info.name.isEmpty() || !info.value.isEmpty() || !info.definition.isEmpty()) {
+                liveObjects.append(std::move(info));
             }
         }
+
+        QStringList liveCommands;
+        const auto cmdArray = payload.value(QStringLiteral("commands")).toArray();
+        for (const auto &item : cmdArray) {
+            const auto cmd = item.toString().trimmed();
+            if (!cmd.isEmpty()) liveCommands.append(cmd);
+        }
+        if (!liveCommands.isEmpty()) {
+            updated.commands = liveCommands;
+        }
+
+        const bool edited = m_dirty || (!liveCommands.isEmpty() && liveCommands != m_spec.commands);
+        if (!liveObjects.isEmpty() && (edited || updated.sourceLatex.trimmed().isEmpty())) {
+            updated.liveObjects = liveObjects;
+            updated.sourceLatex.clear();
+            const QString freshLatex = core::geoGebraCommandsToLatex(updated);
+            if (!freshLatex.isEmpty()) {
+                updated.sourceLatex = freshLatex;
+                if (freshLatex.contains(u'\n')) updated.latexInline = false;
+            }
+        }
+
+        if (action == PendingAction::ConvertToLatex) {
+            emit convertToLatexRequested(updated);
+            return;
+        }
+
         setDirty(false);
         m_lastExportedBase64 = base64;
         m_lastExportedBytes = ggbBytes;

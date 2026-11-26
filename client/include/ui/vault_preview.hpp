@@ -21,6 +21,7 @@ public:
     void setGeoGebraLivePreviewMode(bool livePreview);
     QString resolveAttachmentPath(const QString &target, bool wikilink) const;
     std::optional<core::GeoGebraSpec> focusedGeoGebraSpec() const;
+    bool triggerFocusedGeoGebraToLatex();
 
 signals:
     void calloutFoldChanged();

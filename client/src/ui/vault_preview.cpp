@@ -88,6 +88,20 @@ std::optional<core::GeoGebraSpec> VaultPreviewBrowser::focusedGeoGebraSpec() con
     return std::nullopt;
 }
 
+bool VaultPreviewBrowser::triggerFocusedGeoGebraToLatex() {
+    QWidget *focus = QApplication::focusWidget();
+    if (!focus) return false;
+    for (qsizetype i = 0; i < m_geogebraBlocks.size() && i < m_geogebraKeys.size(); ++i) {
+        if (auto *widget = m_geogebraWidgets.value(m_geogebraKeys[i], nullptr)) {
+            if (widget == focus || widget->isAncestorOf(focus)) {
+                widget->triggerConvertToLatex();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 core::MarkdownRenderMap VaultPreviewBrowser::renderMarkdown(const QString &markdown, qsizetype reveal) {
     core::MarkdownRenderOptions options;
     options.path = m_note;

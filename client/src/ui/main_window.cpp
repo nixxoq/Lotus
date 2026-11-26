@@ -727,8 +727,7 @@ void MainWindow::onActionToggleGeoGebra() {
         return;
     }
     if (view->mode == 3 && view->live) {
-        if (const auto focused = view->live->focusedGeoGebraSpec()) {
-            convertGeoGebraToLatex(view, *focused);
+        if (view->live->triggerFocusedGeoGebraToLatex()) {
             return;
         }
     }
