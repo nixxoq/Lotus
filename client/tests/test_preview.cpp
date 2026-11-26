@@ -1,4 +1,5 @@
 #include <QtTest>
+#include "core/geogebra_block.hpp"
 #include "core/markdown_renderer.hpp"
 #include "core/table_edit.hpp"
 #include "ui/vault_preview.hpp"
@@ -291,6 +292,9 @@ private slots:
     void testTableBoundaryVariants();
     void testSourceSpansAndActiveSyntax();
     void tableEditsPreserveSourceAndExcludeFencedDropTargets();
+    void geoGebraFenceParsingRoundTripAndReveal();
+    void geoGebraAttachmentEmbedsAndOptions();
+    void geoGebraFormulaToggleAndPasteDetection();
 };
 
 void TestPreview::testWikilinkTransformationBasic() {
@@ -519,6 +523,143 @@ void TestPreview::tableEditsPreserveSourceAndExcludeFencedDropTargets() {
     QVERIFY(moved.contains(source.mid(source.indexOf("## Phrases"))));
     QVERIFY(moved.indexOf("## Phrases") < moved.indexOf("| Word"));
     QVERIFY(core::moveTable(source, map, 0, source.indexOf("# not")).edits.isEmpty());
+}
+
+void TestPreview::geoGebraFenceParsingRoundTripAndReveal() {
+    const QString source = QStringLiteral(
+        "# Lesson\n\n"
+        "```geogebra app=geometry height=500\n"
+        "A = (0, 0)\n"
+        "B = (3, 4)\n"
+        "# state: UEsDBBQACAgI\n"
+        "```\n\n"
+        "After graph\n");
+    QTextDocument doc;
+    auto map = core::MarkdownRenderer::renderDocument(doc, source);
+    QCOMPARE(map.geogebraBlocks.size(), 1);
+    const auto &block = map.geogebraBlocks.first();
+    QCOMPARE(block.kind, core::GeoGebraSpec::Kind::FencedBlock);
+    QCOMPARE(block.app, core::GeoGebraApp::Geometry);
+    QCOMPARE(block.height, 500);
+    QCOMPARE(block.commands, QStringList({QStringLiteral("A = (0, 0)"), QStringLiteral("B = (3, 4)")}));
+    QCOMPARE(block.stateBase64, QStringLiteral("UEsDBBQACAgI"));
+    QVERIFY(block.documentBlockNumber >= 0);
+    QVERIFY(!doc.toPlainText().contains(QStringLiteral("A = (0, 0)")));
+    QVERIFY(doc.toPlainText().contains(QStringLiteral("After graph")));
+
+    const QString roundTrip = core::serializeGeoGebraFence(block);
+    QVERIFY(roundTrip.startsWith(QStringLiteral("```geogebra app=geometry height=500\n")));
+    QVERIFY(roundTrip.contains(QStringLiteral("A = (0, 0)\nB = (3, 4)\n")));
+    QVERIFY(roundTrip.contains(QStringLiteral("# state: UEsDBBQACAgI\n```")));
+
+    const auto inside = source.indexOf(QStringLiteral("B = (3, 4)"));
+    map = core::MarkdownRenderer::renderDocument(doc, source, inside);
+    QVERIFY(map.geogebraBlocks.isEmpty());
+    QVERIFY(doc.toPlainText().contains(QStringLiteral("A = (0, 0)")));
+    QCOMPARE(map.sourcePosition(map.documentPosition(inside)), inside);
+}
+
+void TestPreview::geoGebraAttachmentEmbedsAndOptions() {
+    const QString source = QStringLiteral(
+        "Intro\n\n"
+        "![[assets/circle.ggb|3d]]\n\n"
+        "![Wave](assets/wave.ggb)\n");
+    QTextDocument doc;
+    auto map = core::MarkdownRenderer::renderDocument(doc, source);
+    QCOMPARE(map.geogebraBlocks.size(), 2);
+    QCOMPARE(map.geogebraBlocks[0].kind, core::GeoGebraSpec::Kind::Attachment);
+    QCOMPARE(map.geogebraBlocks[0].attachmentTarget, QStringLiteral("assets/circle.ggb"));
+    QCOMPARE(map.geogebraBlocks[0].app, core::GeoGebraApp::ThreeD);
+    QCOMPARE(map.geogebraBlocks[0].attachmentWikilink, true);
+
+    QCOMPARE(map.geogebraBlocks[1].kind, core::GeoGebraSpec::Kind::Attachment);
+    QCOMPARE(map.geogebraBlocks[1].attachmentTarget, QStringLiteral("assets/wave.ggb"));
+    QCOMPARE(map.geogebraBlocks[1].attachmentWikilink, false);
+
+    QCOMPARE(core::extractGeoGebraMaterialId(QStringLiteral("https://www.geogebra.org/m/abc123XY")),
+             QStringLiteral("abc123XY"));
+
+    auto compact = core::parseGeoGebraFence(
+        u"geogebra app=3d height=560 panel=false", u"f(x,y) = x^2 + y^2", 0, 40);
+    QCOMPARE(compact.app, core::GeoGebraApp::ThreeD);
+    QCOMPARE(compact.height, 560);
+    QCOMPARE(compact.showPanel, false);
+    const QString compactMd = core::serializeGeoGebraFence(compact);
+    QVERIFY(compactMd.startsWith(QStringLiteral("```geogebra app=3d height=560 panel=false\n")));
+}
+
+void TestPreview::geoGebraFormulaToggleAndPasteDetection() {
+    QCOMPARE(core::normalizeFormulaForLatex(QStringLiteral("y = x²")), QStringLiteral("y = x^2"));
+    QCOMPARE(core::normalizeFormulaForLatex(QStringLiteral("f(x) = √(x² + 1) − π")),
+             QStringLiteral("f(x) = \\sqrt{x^2 + 1} - \\pi"));
+
+    const auto cmds = core::latexToGeoGebraCommands(QStringLiteral("f(x) = \\frac{1}{x^2 + 1} + \\sin(x)"));
+    QCOMPARE(cmds, QStringList({QStringLiteral("f(x) = ((1)/(x^2 + 1)) + sin(x)")}));
+
+    QCOMPARE(core::inferGeoGebraAppForFormula(QStringLiteral("y = x^2")), core::GeoGebraApp::Graphing);
+    QCOMPARE(core::inferGeoGebraAppForFormula(QStringLiteral("x^2 + y^2 = 1")), core::GeoGebraApp::Graphing);
+    QCOMPARE(core::inferGeoGebraAppForFormula(QStringLiteral("z = x^2 + y^2")), core::GeoGebraApp::ThreeD);
+    QCOMPARE(core::inferGeoGebraAppForFormula(QStringLiteral("f(x, y) = x^2 - y^2")), core::GeoGebraApp::ThreeD);
+
+    // Smart paste wraps math equations & LaTeX wrappers, but ignores prose/config/code.
+    QCOMPARE(core::tryWrapPastedFormula(QStringLiteral("y = x²"), QString(), 0, 0),
+             std::optional<QString>(QStringLiteral("$$y = x^2$$")));
+    QCOMPARE(core::tryWrapPastedFormula(QStringLiteral("y = x²"), QStringLiteral("График "), 7, 7),
+             std::optional<QString>(QStringLiteral("$y = x^2$")));
+    QCOMPARE(core::tryWrapPastedFormula(QStringLiteral("\\[\\frac{1}{x}\\]"), QString(), 0, 0),
+             std::optional<QString>(QStringLiteral("$$\\frac{1}{x}$$")));
+    QCOMPARE(core::tryWrapPastedFormula(QStringLiteral("width = 420"), QString(), 0, 0), std::nullopt);
+    QCOMPARE(core::tryWrapPastedFormula(QStringLiteral("Hello world"), QString(), 0, 0), std::nullopt);
+    QCOMPARE(core::tryWrapPastedFormula(QStringLiteral("https://example.com/y=x^2"), QString(), 0, 0), std::nullopt);
+    QCOMPARE(core::tryWrapPastedFormula(QStringLiteral("y = x^2"), QStringLiteral("```cpp\n\n```"), 7, 7), std::nullopt);
+
+    const auto applyEdit = [](QString text, const core::FormulaEdit &edit) {
+        return text.replace(edit.position, edit.removed, edit.inserted);
+    };
+
+    // Display formula -> GeoGebra (3D auto-detected) -> back to LaTeX.
+    {
+        QString note = QStringLiteral("Заголовок\n\n$$z = x^2 + y^2$$\n\nДальше");
+        bool toGgb = false;
+        const auto pos = note.indexOf(QStringLiteral("x^2"));
+        const auto toGgbEdit = core::buildToggleFormulaGeoGebraEdit(note, pos, pos, &toGgb);
+        QVERIFY(toGgb);
+        QVERIFY(toGgbEdit.isValid());
+        note = applyEdit(note, toGgbEdit);
+        QVERIFY(note.contains(QStringLiteral("```geogebra app=3d height=420")));
+        QVERIFY(note.contains(QStringLiteral("# latex: z = x^2 + y^2")));
+
+        QTextDocument doc;
+        const auto map = core::MarkdownRenderer::renderDocument(doc, note);
+        QCOMPARE(map.geogebraBlocks.size(), 1);
+        QCOMPARE(map.geogebraBlocks.first().app, core::GeoGebraApp::ThreeD);
+        QCOMPARE(map.geogebraBlocks.first().sourceLatex, QStringLiteral("z = x^2 + y^2"));
+
+        const auto backEdit = core::buildGeoGebraToLatexEdit(note, map.geogebraBlocks.first());
+        QVERIFY(backEdit.isValid());
+        note = applyEdit(note, backEdit);
+        QCOMPARE(note, QStringLiteral("Заголовок\n\n$$z = x^2 + y^2$$\n\nДальше"));
+    }
+
+    // Inline formula inside text -> GeoGebra fence -> clean round-trip back to inline $...$.
+    {
+        QString note = QStringLiteral("Текст $y = x^2$ конец");
+        const auto pos = note.indexOf(QStringLiteral("x^2"));
+        const auto toGgbEdit = core::buildToggleFormulaGeoGebraEdit(note, pos, pos);
+        QVERIFY(toGgbEdit.isValid());
+        note = applyEdit(note, toGgbEdit);
+        QVERIFY(note.startsWith(QStringLiteral("Текст\n\n```geogebra app=graphing")));
+        QVERIFY(note.contains(QStringLiteral("# latex: y = x^2\n# latex-inline: true\ny = x^2")));
+        QVERIFY(note.endsWith(QStringLiteral("\n```\n\nконец")));
+
+        bool toGgb = true;
+        const auto insideFence = note.indexOf(QStringLiteral("y = x^2"));
+        const auto backEdit = core::buildToggleFormulaGeoGebraEdit(note, insideFence, insideFence, &toGgb);
+        QVERIFY(!toGgb);
+        QVERIFY(backEdit.isValid());
+        note = applyEdit(note, backEdit);
+        QCOMPARE(note, QStringLiteral("Текст $y = x^2$ конец"));
+    }
 }
 
 QTEST_MAIN(TestPreview)
