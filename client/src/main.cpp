@@ -1,7 +1,9 @@
 #include "ui/main_window.hpp"
+#include "ui/geogebra_scheme.hpp"
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QCoreApplication>
 #include <QFile>
 #include <QTimer>
 #include <cstdlib>
@@ -24,6 +26,17 @@ int main(int argc, char *argv[]) {
     if (!has_wayland && !has_x11) {
         setenv("QT_QPA_PLATFORM", "offscreen", 1);
     }
+
+    if (qEnvironmentVariableIsEmpty("QTWEBENGINE_CHROMIUM_FLAGS") &&
+        (qEnvironmentVariableIsSet("WSL_DISTRO_NAME") || qEnvironmentVariableIsSet("WSL_INTEROP") ||
+         QFile::exists(QStringLiteral("/mnt/wslg")))) {
+        qputenv("QTWEBENGINE_CHROMIUM_FLAGS",
+                QByteArrayLiteral("--enable-webgl --ignore-gpu-blocklist --use-gl=angle "
+                                  "--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu-compositing"));
+    }
+
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+    ui::registerGeoGebraUrlScheme();
 
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("LocalFirstKB"));
