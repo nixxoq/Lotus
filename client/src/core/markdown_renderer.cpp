@@ -1,6 +1,7 @@
 #include <QTextDocumentFragment>
 #include <QSet>
 #include "core/markdown_renderer.hpp"
+#include "core/geogebra_block.hpp"
 #include "core/math_render.hpp"
 #include "core/table_edit.hpp"
 
@@ -100,6 +101,7 @@ bool escapable(QChar ch) {
 
 bool imageLink(const indexer::MarkdownInlineLink &link) {
     if (!link.is_embed) return false;
+    if (isGeoGebraExtension(link.target)) return false;
     if (!link.is_wikilink) return true;
     const auto extension = link.target.section(u'.', -1).toLower();
     return extension == u"png" || extension == u"jpg" || extension == u"jpeg" ||
@@ -260,6 +262,41 @@ private:
                 continue;
             }
             if (runLength >= 3) {
+                const auto info = QStringView(source).mid(fenceEnd, text.end - fenceEnd).trimmed();
+                if (root && ancestors.size() == 1 &&
+                    info.startsWith(QStringLiteral("geogebra"), Qt::CaseInsensitive) &&
+                    (info.size() == 8 || info[8].isSpace() || info[8] == u'=')) {
+                    qsizetype closingLine = blockLines.size();
+                    for (auto next = i + 1; next < blockLines.size(); ++next) {
+                        const auto nextText = trimmed(source, blockLines[next]);
+                        if (nextText.begin - blockLines[next].begin < 4 && nextText.begin < nextText.end &&
+                            source[nextText.begin] == source[text.begin]) {
+                            qsizetype nextEnd = nextText.begin;
+                            while (nextEnd < nextText.end && source[nextEnd] == source[text.begin]) ++nextEnd;
+                            if (nextEnd - nextText.begin >= runLength && nextEnd == nextText.end) {
+                                closingLine = next;
+                                break;
+                            }
+                        }
+                    }
+                    if (closingLine < blockLines.size()) {
+                        const SourceRange raw{line.begin, blockLines[closingLine].end};
+                        if (reveals(raw)) {
+                            for (auto k = i; k <= closingLine; ++k)
+                                append(nextBlock(cursor, 2, 2), blockLines[k], codeFormat());
+                        } else {
+                            const auto bodyStart = (i + 1 <= closingLine - 1) ? blockLines[i + 1].begin : blockLines[closingLine].begin;
+                            const auto bodyEnd = (i + 1 <= closingLine - 1) ? blockLines[closingLine - 1].end : bodyStart;
+                            auto spec = parseGeoGebraFence(
+                                info, QStringView(source).mid(bodyStart, bodyEnd - bodyStart),
+                                sourceOffset + raw.begin, sourceOffset + raw.end,
+                                source[text.begin], runLength);
+                            insertGeoGebraSpacer(cursor, raw, std::move(spec), true);
+                        }
+                        i = closingLine;
+                        continue;
+                    }
+                }
                 fence = source[text.begin];
                 fenceLength = runLength;
                 if (reveals(line)) {
@@ -572,6 +609,46 @@ private:
         map.spans.append({raw.begin, raw.end, position, cursor.position()});
     }
 
+    void insertGeoGebraSpacer(QTextCursor &cursor, SourceRange raw, GeoGebraSpec spec, bool newBlock) {
+        if (newBlock || cursor.positionInBlock() > 0) {
+            nextBlock(cursor, 8, 8);
+        } else {
+            auto blockFormat = cursor.blockFormat();
+            blockFormat.setTopMargin(8);
+            blockFormat.setBottomMargin(8);
+            if (footnoteInset) blockFormat.setLeftMargin(footnoteInset);
+            cursor.setBlockFormat(blockFormat);
+            needsBlock = true;
+        }
+        auto blockFormat = cursor.blockFormat();
+        blockFormat.setAlignment(Qt::AlignHCenter);
+        cursor.setBlockFormat(blockFormat);
+
+        const int spacerWidth = ui::WorkspaceTheme::noteWidth - 2 * ui::WorkspaceTheme::documentMargin;
+        const int spacerHeight = spec.height + GeoGebraSpec::headerBarHeight;
+        const auto name = QStringLiteral("kb-geogebra-spacer:/%1x%2").arg(spacerWidth).arg(spacerHeight);
+        if (!document.resource(QTextDocument::ImageResource, QUrl(name)).isValid()) {
+            QImage spacer(1, 1, QImage::Format_ARGB32_Premultiplied);
+            spacer.fill(Qt::transparent);
+            document.addResource(QTextDocument::ImageResource, QUrl(name), spacer);
+        }
+        QTextImageFormat format;
+        format.setName(name);
+        format.setWidth(spacerWidth);
+        format.setHeight(spacerHeight);
+        format.setProperty(QTextFormat::ImageAltText,
+                           QStringLiteral("GeoGebra (%1)").arg(geoGebraAppDisplayName(spec.app)));
+        const int pos = cursor.position();
+        spec.documentBlockNumber = cursor.block().blockNumber();
+        spec.documentPosition = pos;
+        cursor.insertImage(format);
+        const int endPos = cursor.position();
+        map.spans.append({raw.begin, raw.end, pos, endPos});
+        map.embeddedPositions.append({pos, endPos});
+        map.geogebraBlocks.append(std::move(spec));
+        needsBlock = true;
+    }
+
     bool renderMathBlock(QTextCursor &cursor, const QList<SourceRange> &blockLines,
                          qsizetype &lineNumber, SourceRange text) {
         const auto sourceLine = QStringView(source).mid(text.begin, text.end - text.begin);
@@ -832,6 +909,32 @@ private:
                 const auto url = projectionLink(*link);
                 if (active) {
                     append(cursor, {i, next}, format);
+                } else if (link->is_embed && isGeoGebraExtension(link->target)) {
+                    if (ancestors.size() > 1) {
+                        append(cursor, QStringLiteral("[GeoGebra: %1]").arg(link->target), {i, next}, format);
+                    } else {
+                        GeoGebraSpec spec;
+                        spec.kind = GeoGebraSpec::Kind::Attachment;
+                        spec.attachmentTarget = link->target;
+                        spec.attachmentLabel = link->label_length > 0
+                            ? source.mid(link->label_position, link->label_length)
+                            : link->target;
+                        spec.attachmentWikilink = link->is_wikilink;
+                        spec.sourceBegin = sourceOffset + i;
+                        spec.sourceEnd = sourceOffset + next;
+                        const auto hint = spec.attachmentLabel.trimmed();
+                        bool ok = false;
+                        if (const int parsedHeight = hint.toInt(&ok); ok) {
+                            spec.height = std::clamp(parsedHeight, GeoGebraSpec::minHeight, GeoGebraSpec::maxHeight);
+                        } else if (hint.compare(u"geometry", Qt::CaseInsensitive) == 0 ||
+                                   hint.compare(u"3d", Qt::CaseInsensitive) == 0 ||
+                                   hint.compare(u"classic", Qt::CaseInsensitive) == 0 ||
+                                   hint.compare(u"cas", Qt::CaseInsensitive) == 0) {
+                            spec.app = parseGeoGebraAppName(hint);
+                        }
+                        insertGeoGebraSpacer(cursor, {i, next}, std::move(spec), false);
+                        if (next < range.end) nextBlock(cursor, 2, 0);
+                    }
                 } else if (link->is_wikilink && link->is_embed && !imageLink(*link) && options.resolve && options.load) {
                     insertEmbed(cursor, *link, format);
                 } else if (imageLink(*link)) {
