@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QChar>
+#include <QList>
 #include <QString>
 #include <QStringList>
 #include <QStringView>
@@ -9,6 +10,14 @@
 namespace core {
 
 enum class GeoGebraApp { Graphing, Geometry, ThreeD, Classic, Cas };
+
+struct GeoGebraObjectInfo {
+    QString name;
+    QString type;
+    QString definition;
+    QString value;
+    QString command;
+};
 
 struct GeoGebraSpec {
     enum class Kind { FencedBlock, Attachment };
@@ -23,6 +32,7 @@ struct GeoGebraSpec {
     int height{defaultHeight};
     bool showPanel{true};
     QStringList commands;
+    QList<GeoGebraObjectInfo> liveObjects;
     QString sourceLatex;
     bool latexInline{false};
     QString materialId;
@@ -70,6 +80,7 @@ QString serializeGeoGebraFence(const GeoGebraSpec &spec);
 GeoGebraApp inferGeoGebraAppForFormula(QStringView expression);
 QString normalizeFormulaForLatex(QStringView input);
 QStringList latexToGeoGebraCommands(QStringView latex);
+QString geoGebraObjectsToLatex(const QList<GeoGebraObjectInfo> &objects, const QStringList &fallbackCommands = {});
 QString geoGebraCommandsToLatex(const GeoGebraSpec &spec);
 std::optional<QString> tryWrapPastedFormula(const QString &pastedText, const QString &documentText,
                                             qsizetype selBegin, qsizetype selEnd);

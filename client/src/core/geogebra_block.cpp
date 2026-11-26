@@ -473,7 +473,8 @@ QString convertLatexCommand(QStringView text, qsizetype &idx, const QString &cur
         }
         QString rest = convertLatexExprToGeoGebra(text.mid(idx));
         idx = text.size();
-        static const QRegularExpression diffPattern(QStringLiteral(R"(\s*d([a-zA-Z])\s*$)"));
+        static const QRegularExpression diffPattern(
+            QStringLiteral(R"(\s*(?:,\s*)?d([a-zA-Z])(?:\s*=\s*[^\\;\n]+)?\s*$)"));
         rest.remove(diffPattern);
         rest = rest.trimmed();
         if (!lower.isEmpty() && !upper.isEmpty() && !rest.isEmpty()) {
@@ -861,25 +862,384 @@ QStringList latexToGeoGebraCommands(QStringView latex) {
     return commands;
 }
 
+namespace {
+
+struct GeoGebraFunctionDef {
+    QString var{QStringLiteral("x")};
+    QString rawBody;
+};
+
+QString stripOuterParens(QStringView s) {
+    QString out = s.trimmed().toString();
+    while (out.size() >= 2 && out.front() == u'(' && out.back() == u')') {
+        int depth = 0;
+        bool wrapsAll = true;
+        for (qsizetype i = 0; i < out.size() - 1; ++i) {
+            if (out[i] == u'(') ++depth;
+            else if (out[i] == u')' && --depth == 0) {
+                wrapsAll = false;
+                break;
+            }
+        }
+        if (!wrapsAll || depth != 1) break;
+        out = out.mid(1, out.size() - 2).trimmed();
+    }
+    return out;
+}
+
+bool hasTopLevelAddSub(QStringView s) {
+    int paren = 0;
+    int brace = 0;
+    for (qsizetype i = 0; i < s.size(); ++i) {
+        const QChar ch = s[i];
+        if (ch == u'(') ++paren;
+        else if (ch == u')') --paren;
+        else if (ch == u'{') ++brace;
+        else if (ch == u'}') --brace;
+        else if (paren == 0 && brace == 0 && (ch == u'+' || (ch == u'-' && i > 0))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QStringList splitTopLevelArgs(QStringView text) {
+    QStringList args;
+    int paren = 0;
+    int brace = 0;
+    int bracket = 0;
+    qsizetype start = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar ch = text[i];
+        if (ch == u'(') ++paren;
+        else if (ch == u')') --paren;
+        else if (ch == u'{') ++brace;
+        else if (ch == u'}') --brace;
+        else if (ch == u'[') ++bracket;
+        else if (ch == u']') --bracket;
+        else if (ch == u',' && paren == 0 && brace == 0 && bracket == 0) {
+            args.append(text.mid(start, i - start).trimmed().toString());
+            start = i + 1;
+        }
+    }
+    if (start < text.size() || !args.isEmpty()) {
+        args.append(text.mid(start).trimmed().toString());
+    }
+    return args;
+}
+
+QString convertSlashesToFractions(const QString &input) {
+    QString expr = input;
+    qsizetype pos = 0;
+    while (true) {
+        const qsizetype slash = expr.indexOf(u'/', pos);
+        if (slash < 0) break;
+
+        // Find numerator bounds to the left of '/'
+        qsizetype numEnd = slash;
+        while (numEnd > 0 && expr[numEnd - 1].isSpace()) --numEnd;
+        if (numEnd <= 0) {
+            pos = slash + 1;
+            continue;
+        }
+        qsizetype numStart = numEnd;
+        if (expr[numEnd - 1] == u')' || expr[numEnd - 1] == u'}') {
+            const QChar closeCh = expr[numEnd - 1];
+            const QChar openCh = (closeCh == u')') ? u'(' : u'{';
+            int depth = 0;
+            while (numStart > 0) {
+                --numStart;
+                if (expr[numStart] == closeCh) ++depth;
+                else if (expr[numStart] == openCh && --depth == 0) break;
+            }
+            // Include preceding function name or \command (e.g. \sin(x) / 2 or \frac{a}{b})
+            while (numStart > 0 && (expr[numStart - 1].isLetterOrNumber() || expr[numStart - 1] == u'\\')) {
+                --numStart;
+            }
+        } else {
+            while (numStart > 0 && (expr[numStart - 1].isLetterOrNumber() ||
+                                    expr[numStart - 1] == u'.' || expr[numStart - 1] == u'_' ||
+                                    expr[numStart - 1] == u'^' || expr[numStart - 1] == u'\\')) {
+                --numStart;
+            }
+        }
+
+        // Find denominator bounds to the right of '/'
+        qsizetype denStart = slash + 1;
+        while (denStart < expr.size() && expr[denStart].isSpace()) ++denStart;
+        if (denStart >= expr.size()) break;
+        qsizetype denEnd = denStart;
+        if (expr[denStart] == u'\\') {
+            ++denEnd;
+            while (denEnd < expr.size() && expr[denEnd].isLetter()) ++denEnd;
+            while (denEnd < expr.size() && (expr[denEnd] == u'{' || expr[denEnd] == u'(')) {
+                const QChar openCh = expr[denEnd];
+                const QChar closeCh = (openCh == u'{') ? u'}' : u')';
+                const qsizetype match = findMatchingDelimiter(expr, denEnd, openCh, closeCh);
+                if (match > denEnd) denEnd = match + 1;
+                else break;
+            }
+        } else if (expr[denStart] == u'(' || expr[denStart] == u'{') {
+            const QChar openCh = expr[denStart];
+            const QChar closeCh = (openCh == u'(') ? u')' : u'}';
+            const qsizetype match = findMatchingDelimiter(expr, denStart, openCh, closeCh);
+            denEnd = (match > denStart) ? match + 1 : expr.size();
+        } else {
+            while (denEnd < expr.size() && (expr[denEnd].isLetterOrNumber() ||
+                                            expr[denEnd] == u'.' || expr[denEnd] == u'_' ||
+                                            expr[denEnd] == u'^' || expr[denEnd] == u'\\')) {
+                ++denEnd;
+            }
+            if (denEnd < expr.size() && expr[denEnd] == u'(') {
+                const qsizetype match = findMatchingDelimiter(expr, denEnd, u'(', u')');
+                if (match > denEnd) denEnd = match + 1;
+            }
+        }
+
+        if (numStart >= numEnd || denEnd <= denStart) {
+            pos = slash + 1;
+            continue;
+        }
+
+        const QString num = stripOuterParens(QStringView(expr).mid(numStart, numEnd - numStart));
+        const QString den = stripOuterParens(QStringView(expr).mid(denStart, denEnd - denStart));
+        const QString replacement = QStringLiteral("\\frac{%1}{%2}").arg(num, den);
+        expr.replace(numStart, denEnd - numStart, replacement);
+        pos = numStart + replacement.size();
+    }
+    return expr;
+}
+
+QString geoGebraSimpleExprToLatex(QStringView input) {
+    QString s = normalizeFormulaForLatex(input);
+    if (s.isEmpty()) return s;
+
+    // GeoGebra sometimes outputs unicode scripts mixed with plain names or 'pi', 'infinity', 'sqrt(...)'.
+    static const QRegularExpression multPattern(QStringLiteral(R"(\s*\*\s*)"));
+    s.replace(multPattern, QStringLiteral(" \\cdot "));
+
+    static const QRegularExpression sqrtCall(QStringLiteral(R"(\bsqrt\s*\(([^()]+)\))"));
+    while (s.contains(sqrtCall)) {
+        s.replace(sqrtCall, QStringLiteral("\\sqrt{\\1}"));
+    }
+
+    static const QRegularExpression piWord(QStringLiteral(R"((?<!\\)\bpi\b)"));
+    s.replace(piWord, QStringLiteral("\\pi "));
+
+    static const QRegularExpression infWord(QStringLiteral(R"((?<!\\)\binfinity\b)"));
+    s.replace(infWord, QStringLiteral("\\infty "));
+
+    static const QRegularExpression mathFunc(QStringLiteral(
+        R"((?<!\\)\b(arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|ln|log|exp)\b)"));
+    s.replace(mathFunc, QStringLiteral(R"(\\1)"));
+
+    s.replace(QStringLiteral("<="), QStringLiteral("\\le "));
+    s.replace(QStringLiteral(">="), QStringLiteral("\\ge "));
+    s.replace(QStringLiteral("!="), QStringLiteral("\\ne "));
+
+    // Group parenthesized exponents e.g. e^(x+1) -> e^{x+1}
+    qsizetype expSearch = 0;
+    while (true) {
+        const qsizetype caret = s.indexOf(QStringLiteral("^("), expSearch);
+        if (caret < 0) break;
+        const qsizetype close = findMatchingDelimiter(s, caret + 1, u'(', u')');
+        if (close > caret + 1) {
+            const QString inner = s.mid(caret + 2, close - caret - 2).trimmed();
+            s.replace(caret + 1, close - caret, QStringLiteral("{%1}").arg(inner));
+            expSearch = caret + 2;
+        } else {
+            expSearch = caret + 2;
+        }
+    }
+
+    s = convertSlashesToFractions(s);
+
+    // Strip redundant outer parens on single-term expressions inside braces e.g. \frac{...} already stripped
+    static const QRegularExpression multiSpace(QStringLiteral(R"([ \t]{2,})"));
+    s.replace(multiSpace, QStringLiteral(" "));
+    return s.trimmed();
+}
+
+QString extractNumericRhs(const QString &valueText) {
+    const int eq = valueText.indexOf(u'=');
+    if (eq < 0) return {};
+    const QString rhs = valueText.mid(eq + 1).trimmed();
+    if (rhs.isEmpty() || rhs == u"?" || rhs.compare(QStringLiteral("undefined"), Qt::CaseInsensitive) == 0 ||
+        rhs.contains(u"Integral", Qt::CaseInsensitive)) {
+        return {};
+    }
+    return rhs;
+}
+
+std::optional<QString> tryFormatIntegralToLatex(const QString &lhsName, const QString &expr,
+                                                const QString &numericValue,
+                                                const QHash<QString, GeoGebraFunctionDef> &fnMap) {
+    const QString trimmed = expr.trimmed();
+    const bool isBetween = trimmed.startsWith(QStringLiteral("IntegralBetween("), Qt::CaseInsensitive);
+    const bool isIntegral = trimmed.startsWith(QStringLiteral("Integral("), Qt::CaseInsensitive);
+    if (!isIntegral && !isBetween) return std::nullopt;
+
+    const qsizetype openParen = trimmed.indexOf(u'(');
+    const qsizetype closeParen = findMatchingDelimiter(trimmed, openParen, u'(', u')');
+    if (openParen < 0 || closeParen != trimmed.size() - 1) return std::nullopt;
+
+    const QStringList args = splitTopLevelArgs(QStringView(trimmed).mid(openParen + 1, closeParen - openParen - 1));
+    if (args.isEmpty()) return std::nullopt;
+
+    const auto resolveIntegrand = [&](const QString &arg, QString &outVar, bool wrapSum) {
+        const QString key = arg.trimmed();
+        if (fnMap.contains(key)) {
+            const auto &def = fnMap[key];
+            if (!def.var.isEmpty()) outVar = def.var;
+            QString body = geoGebraSimpleExprToLatex(def.rawBody);
+            if (wrapSum && hasTopLevelAddSub(body)) body = QStringLiteral("(%1)").arg(body);
+            return body;
+        }
+        QString body = geoGebraSimpleExprToLatex(key);
+        if (wrapSum && hasTopLevelAddSub(body)) body = QStringLiteral("(%1)").arg(body);
+        return body;
+    };
+
+    QString var = QStringLiteral("x");
+    QString integralLatex;
+
+    if (isBetween && args.size() >= 4) {
+        const QString fBody = resolveIntegrand(args[0], var, false);
+        const QString gBody = resolveIntegrand(args[1], var, true);
+        const QString lower = geoGebraSimpleExprToLatex(args[2]);
+        const QString upper = geoGebraSimpleExprToLatex(args[3]);
+        integralLatex = QStringLiteral("\\int_{%1}^{%2} (%3 - %4)\\, d%5")
+            .arg(lower, upper, fBody, gBody, var);
+    } else if (!isBetween && args.size() >= 3) {
+        QString lowerArg = args[1];
+        QString upperArg = args[2];
+        // Handle Integral(f, var, a, b) vs Integral(f, a, b, true/false)
+        if (args.size() >= 4 && args[1].trimmed().size() == 1 && args[1].trimmed()[0].isLetter() &&
+            args[3].trimmed().compare(QStringLiteral("true"), Qt::CaseInsensitive) != 0 &&
+            args[3].trimmed().compare(QStringLiteral("false"), Qt::CaseInsensitive) != 0) {
+            var = args[1].trimmed();
+            lowerArg = args[2];
+            upperArg = args[3];
+        }
+        const QString body = resolveIntegrand(args[0], var, true);
+        const QString lower = geoGebraSimpleExprToLatex(lowerArg);
+        const QString upper = geoGebraSimpleExprToLatex(upperArg);
+        integralLatex = QStringLiteral("\\int_{%1}^{%2} %3\\, d%4").arg(lower, upper, body, var);
+    } else {
+        if (args.size() == 2 && args[1].trimmed().size() == 1 && args[1].trimmed()[0].isLetter()) {
+            var = args[1].trimmed();
+        }
+        const QString body = resolveIntegrand(args[0], var, true);
+        integralLatex = QStringLiteral("\\int %1\\, d%2").arg(body, var);
+        const QString prefix = lhsName.isEmpty() ? QString() : QStringLiteral("%1 = ").arg(lhsName);
+        return prefix + integralLatex;
+    }
+
+    QString result = lhsName.isEmpty() ? integralLatex : QStringLiteral("%1 = %2").arg(lhsName, integralLatex);
+    if (!numericValue.isEmpty()) {
+        result += QStringLiteral(" = %1").arg(geoGebraSimpleExprToLatex(numericValue));
+    }
+    return result;
+}
+
+void collectFunctionDef(const QString &line, QHash<QString, GeoGebraFunctionDef> &fnMap) {
+    static const QRegularExpression fnPattern(QStringLiteral(R"(^([A-Za-z][A-Za-z0-9_]*)\s*\(\s*([A-Za-z])\s*\)\s*=\s*(.+)$)"));
+    const auto m = fnPattern.match(line.trimmed());
+    if (m.hasMatch()) {
+        fnMap.insert(m.captured(1), {m.captured(2), m.captured(3).trimmed()});
+    }
+}
+
+QString convertGeoGebraEntryToLatex(const GeoGebraObjectInfo &obj,
+                                    const QHash<QString, GeoGebraFunctionDef> &fnMap) {
+    const QString cmdOrDef = !obj.command.isEmpty() ? obj.command : obj.definition;
+    QString lhs = obj.name.trimmed();
+    QString expr = cmdOrDef.trimmed();
+
+    if (!expr.isEmpty()) {
+        const int eqPos = expr.indexOf(u'=');
+        const int parenPos = expr.indexOf(u'(');
+        if (eqPos > 0 && (parenPos < 0 || eqPos < parenPos)) {
+            lhs = expr.left(eqPos).trimmed();
+            expr = expr.mid(eqPos + 1).trimmed();
+        } else if (lhs.isEmpty() && !obj.value.isEmpty()) {
+            const int valEq = obj.value.indexOf(u'=');
+            if (valEq > 0) lhs = obj.value.left(valEq).trimmed();
+        }
+    }
+
+    const QString numeric = extractNumericRhs(obj.value);
+    if (!expr.isEmpty()) {
+        if (const auto integralLatex = tryFormatIntegralToLatex(lhs, expr, numeric, fnMap)) {
+            return *integralLatex;
+        }
+    }
+
+    // Standard object (function, conic, line, point, numeric): prefer valueString if it shows the curve/function cleanly.
+    QString source = obj.value.trimmed();
+    if (source.isEmpty()) {
+        source = !expr.isEmpty() ? (lhs.isEmpty() ? expr : QStringLiteral("%1 = %2").arg(lhs, expr)) : lhs;
+    }
+    return geoGebraSimpleExprToLatex(source);
+}
+
+} // namespace
+
+QString geoGebraObjectsToLatex(const QList<GeoGebraObjectInfo> &objects, const QStringList &fallbackCommands) {
+    QList<GeoGebraObjectInfo> items = objects;
+    if (items.isEmpty()) {
+        for (const auto &rawCmd : fallbackCommands) {
+            const QString trimmed = rawCmd.trimmed();
+            if (trimmed.isEmpty()) continue;
+            GeoGebraObjectInfo info;
+            const int eqPos = trimmed.indexOf(u'=');
+            const int colonPos = trimmed.indexOf(u':');
+            if (eqPos > 0 && (colonPos < 0 || eqPos < colonPos)) {
+                const QString lhs = trimmed.left(eqPos).trimmed();
+                const QString rhs = trimmed.mid(eqPos + 1).trimmed();
+                const int lp = lhs.indexOf(u'(');
+                info.name = (lp > 0) ? lhs.left(lp).trimmed() : lhs;
+                if (rhs.startsWith(QStringLiteral("Integral"), Qt::CaseInsensitive)) {
+                    info.definition = rhs;
+                    info.command = trimmed;
+                } else {
+                    info.value = trimmed;
+                }
+            } else if (trimmed.startsWith(QStringLiteral("Integral"), Qt::CaseInsensitive)) {
+                info.definition = trimmed;
+                info.command = trimmed;
+            } else {
+                info.value = trimmed;
+            }
+            items.append(std::move(info));
+        }
+    }
+
+    QHash<QString, GeoGebraFunctionDef> fnMap;
+    for (const auto &obj : items) {
+        if (!obj.value.isEmpty()) collectFunctionDef(obj.value, fnMap);
+        if (!obj.command.isEmpty()) collectFunctionDef(obj.command, fnMap);
+    }
+
+    QStringList lines;
+    for (const auto &obj : items) {
+        const QString latexLine = convertGeoGebraEntryToLatex(obj, fnMap).trimmed();
+        if (!latexLine.isEmpty()) lines.append(latexLine);
+    }
+
+    if (lines.isEmpty()) return {};
+    if (lines.size() == 1) return lines.first();
+    return QStringLiteral("\\begin{aligned}\n%1\n\\end{aligned}").arg(lines.join(QStringLiteral(" \\\\\n")));
+}
+
 QString geoGebraCommandsToLatex(const GeoGebraSpec &spec) {
+    if (!spec.liveObjects.isEmpty()) {
+        return geoGebraObjectsToLatex(spec.liveObjects, spec.commands);
+    }
     if (!spec.sourceLatex.trimmed().isEmpty()) {
         return spec.sourceLatex.trimmed();
     }
-    QStringList lines;
-    for (const auto &cmd : spec.commands) {
-        const QString trimmed = cmd.trimmed();
-        if (trimmed.isEmpty()) continue;
-        QString line = trimmed;
-        static const QRegularExpression piWord(QStringLiteral(R"(\bpi\b)"));
-        line.replace(piWord, QStringLiteral("\\pi"));
-        static const QRegularExpression sqrtCall(QStringLiteral(R"(\bsqrt\(([^()]+)\))"));
-        line.replace(sqrtCall, QStringLiteral("\\sqrt{\\1}"));
-        line.replace(QStringLiteral("<="), QStringLiteral("\\le "));
-        line.replace(QStringLiteral(">="), QStringLiteral("\\ge "));
-        line.replace(QStringLiteral("!="), QStringLiteral("\\ne "));
-        lines.append(line.trimmed());
-    }
-    return lines.join(QStringLiteral("\n"));
+    return geoGebraObjectsToLatex({}, spec.commands);
 }
 
 std::optional<QString> tryWrapPastedFormula(const QString &pastedText, const QString &documentText,

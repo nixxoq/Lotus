@@ -821,14 +821,49 @@ QByteArray appletHtmlBytes() {
       return;
     }
     var cmds = [];
+    var objs = [];
     try {
-      var names = window.lotusApi.getAllObjectNames() || [];
+      var api = window.lotusApi;
+      var names = api.getAllObjectNames() || [];
       for (var i = 0; i < names.length; i++) {
-        var name = names[i];
-        var val = window.lotusApi.getValueString(name);
-        var def = window.lotusApi.getDefinitionString(name);
-        var line = (val && val.indexOf("=") !== -1) ? val : (def ? (name + " = " + def) : val);
-        if (line && String(line).trim()) cmds.push(String(line).trim());
+        var name = String(names[i] || "").trim();
+        if (!name) continue;
+        try {
+          if (typeof api.isAuxiliary === "function" && api.isAuxiliary(name)) continue;
+        } catch (e) {}
+        var type = "";
+        var val = "";
+        var def = "";
+        var cmd = "";
+        try { if (typeof api.getObjectType === "function") type = String(api.getObjectType(name) || "").trim(); } catch (e) {}
+        try { val = String(api.getValueString(name) || "").trim(); } catch (e) {}
+        try { def = String(api.getDefinitionString(name) || "").trim(); } catch (e) {}
+        try { if (typeof api.getCommandString === "function") cmd = String(api.getCommandString(name) || "").trim(); } catch (e) {}
+
+        var rawExpr = cmd || def;
+        var line = "";
+        if (rawExpr && /Integral|Derivative|\(/.test(rawExpr) && val.indexOf("(") === -1) {
+          if (rawExpr.indexOf(name + " =") === 0 || rawExpr.indexOf(name + "=") === 0 || rawExpr.indexOf(name + ":") === 0) {
+            line = rawExpr;
+          } else {
+            line = name + " = " + rawExpr;
+          }
+        } else if (val && val.indexOf("=") !== -1) {
+          line = val;
+        } else if (rawExpr) {
+          line = (rawExpr.indexOf(name + " =") === 0 || rawExpr.indexOf(name + "=") === 0)
+            ? rawExpr : (name + " = " + rawExpr);
+        } else if (val) {
+          line = val;
+        }
+        if (line) cmds.push(line);
+        objs.push({
+          name: name,
+          type: type,
+          definition: def,
+          value: val,
+          command: cmd
+        });
       }
     } catch (e) {}
 
@@ -839,7 +874,8 @@ QByteArray appletHtmlBytes() {
       notify("__LOTUS_GGB_EXPORT__", {
         requestId: requestId,
         base64: b64 || "",
-        commands: cmds
+        commands: cmds,
+        objects: objs
       });
     }
 

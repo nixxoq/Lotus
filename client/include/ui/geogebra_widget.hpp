@@ -24,6 +24,7 @@ public:
     void setEditable(bool editable);
     void setLivePreviewMode(bool livePreview);
     void setSpec(const core::GeoGebraSpec &spec, const QByteArray &attachmentBytes = {});
+    void triggerConvertToLatex();
     const core::GeoGebraSpec &spec() const { return m_spec; }
     bool isDirty() const { return m_dirty; }
     bool isResizing() const { return m_resizing; }
@@ -46,7 +47,7 @@ private slots:
     void onBundleDownloadClicked();
 
 private:
-    enum class PendingAction { None, Save, Export };
+    enum class PendingAction { None, Save, Export, ConvertToLatex };
 
     void setupUi();
     void loadApplet();
