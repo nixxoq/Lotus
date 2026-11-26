@@ -14,6 +14,8 @@
 #include <QDialog>
 #include <QInputDialog>
 #include <QComboBox>
+#include <QPlainTextEdit>
+#include <QSpinBox>
 #include <QTreeWidget>
 #include <QLineEdit>
 #include <QListWidget>
@@ -267,6 +269,17 @@ void MainWindow::createMenus() {
     QAction *recovery_act = tools_menu->addAction(QStringLiteral("Recovery Storage..."));
     recovery_act->setObjectName(QStringLiteral("recoveryStorageAction"));
     connect(recovery_act, &QAction::triggered, this, &MainWindow::onActionRecoveryStorage);
+
+    auto *insert_geogebra = tools_menu->addAction(QStringLiteral("Insert GeoGebra Graph..."));
+    insert_geogebra->setObjectName(QStringLiteral("insertGeoGebraAction"));
+    insert_geogebra->setProperty("requiresNote", true);
+    connect(insert_geogebra, &QAction::triggered, this, &MainWindow::onActionInsertGeoGebra);
+
+    auto *toggle_geogebra = tools_menu->addAction(tr("Toggle Formula / GeoGebra"));
+    toggle_geogebra->setObjectName(QStringLiteral("toggleGeoGebraAction"));
+    toggle_geogebra->setProperty("requiresNote", true);
+    toggle_geogebra->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+G")));
+    connect(toggle_geogebra, &QAction::triggered, this, &MainWindow::onActionToggleGeoGebra);
 
     auto *add_attachment = tools_menu->addAction(QStringLiteral("Add Attachment..."));
     add_attachment->setObjectName(QStringLiteral("addAttachmentAction"));
@@ -629,6 +642,292 @@ void MainWindow::reviewRecoveryArchive(const QString &root, const QString &direc
     thread->start();
 }
 
+void MainWindow::onActionInsertGeoGebra() {
+    if (!m_active_view || vaultWriteRestricted() || !m_vault.isOpen()) return;
+    if (m_active_view->editor->isReadOnly()) return;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Insert GeoGebra Graph"));
+    ui::applyWorkspaceTheme(&dialog);
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *form = new QFormLayout();
+    auto *modeCombo = new QComboBox(&dialog);
+    modeCombo->addItem(tr("Graphing"), int(core::GeoGebraApp::Graphing));
+    modeCombo->addItem(tr("Geometry"), int(core::GeoGebraApp::Geometry));
+    modeCombo->addItem(tr("3D"), int(core::GeoGebraApp::ThreeD));
+    modeCombo->addItem(tr("Classic"), int(core::GeoGebraApp::Classic));
+    modeCombo->addItem(tr("CAS"), int(core::GeoGebraApp::Cas));
+    form->addRow(tr("Mode:"), modeCombo);
+
+    auto *heightSpin = new QSpinBox(&dialog);
+    heightSpin->setRange(core::GeoGebraSpec::minHeight, core::GeoGebraSpec::maxHeight);
+    heightSpin->setValue(core::GeoGebraSpec::defaultHeight);
+    heightSpin->setSuffix(QStringLiteral(" px"));
+    form->addRow(tr("Height:"), heightSpin);
+    layout->addLayout(form);
+
+    auto *hint = new QLabel(tr("Enter GeoGebra expressions/commands (one per line) or a geogebra.org material URL/ID:"), &dialog);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto *input = new QPlainTextEdit(&dialog);
+    input->setPlainText(QStringLiteral("f(x) = sin(x)"));
+    input->setMinimumSize(420, 110);
+    input->setStyleSheet(QStringLiteral("QPlainTextEdit { background: %1; border: 1px solid %2; border-radius: 5px; padding: 8px; }")
+        .arg(QLatin1String(WorkspaceTheme::sidebar), QLatin1String(WorkspaceTheme::border)));
+    layout->addWidget(input);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto *importBtn = buttons->addButton(tr("Import .ggb File..."), QDialogButtonBox::ActionRole);
+    connect(importBtn, &QPushButton::clicked, &dialog, [&] {
+        const auto file = QFileDialog::getOpenFileName(&dialog, tr("Select GeoGebra File"),
+            QDir::homePath(), tr("GeoGebra Files (*.ggb);;All Files (*)"));
+        if (!file.isEmpty()) {
+            dialog.reject();
+            importAttachment(file);
+        }
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    auto *view = m_active_view;
+    if (!view || view->editor->isReadOnly()) return;
+    const int revision = view->session->owner->document()->revision();
+    const QString source = view->editor->toPlainText();
+    const qsizetype pos = view->mode == 3 ? view->live->sourcePosition() : view->editor->textCursor().position();
+    const qsizetype safePos = qBound<qsizetype>(0, pos, source.size());
+
+    auto spec = core::parseGeoGebraFence(
+        QStringLiteral("geogebra"), input->toPlainText(), safePos, safePos);
+    spec.app = static_cast<core::GeoGebraApp>(modeCombo->currentData().toInt());
+    spec.height = heightSpin->value();
+    const QString block = core::serializeGeoGebraFence(spec);
+
+    QString left;
+    if (safePos > 0) {
+        if (source[safePos - 1] != u'\n') left = QStringLiteral("\n\n");
+        else if (safePos > 1 && source[safePos - 2] != u'\n') left = QStringLiteral("\n");
+    }
+    QString right;
+    if (safePos < source.size()) {
+        if (source[safePos] != u'\n') right = QStringLiteral("\n\n");
+        else if (safePos + 1 < source.size() && source[safePos + 1] != u'\n') right = QStringLiteral("\n");
+    }
+    const QString insertion = left + block + right;
+    applyMarkdownEdit(view, revision, {{{safePos, 0, insertion}}, safePos + insertion.size()});
+}
+
+void MainWindow::onActionToggleGeoGebra() {
+    auto *view = m_active_view;
+    if (!view || vaultWriteRestricted() || view->mode == 2 || !view->session || view->session->owner->isReadOnly()) {
+        return;
+    }
+    if (view->mode == 3 && view->live) {
+        if (const auto focused = view->live->focusedGeoGebraSpec()) {
+            convertGeoGebraToLatex(view, *focused);
+            return;
+        }
+    }
+    const int revision = view->session->owner->document()->revision();
+    const QString source = view->session->owner->toPlainText();
+    qsizetype anchor = 0;
+    qsizetype pos = 0;
+    if (view->mode == 3 && view->live) {
+        anchor = view->live->sourceAnchor();
+        pos = view->live->sourcePosition();
+    } else if (view->editor) {
+        const QTextCursor cursor = view->editor->textCursor();
+        anchor = cursor.anchor();
+        pos = cursor.position();
+    }
+    bool toggledToGeoGebra = false;
+    const auto fEdit = core::buildToggleFormulaGeoGebraEdit(source, qMin(anchor, pos), qMax(anchor, pos),
+                                                            &toggledToGeoGebra);
+    if (!fEdit.isValid()) {
+        statusBar()->showMessage(tr("Place the cursor on a formula or GeoGebra block to toggle."), 3000);
+        return;
+    }
+    applyMarkdownEdit(view, revision, {{{fEdit.position, fEdit.removed, fEdit.inserted}}, fEdit.caret});
+    if (m_status_label) {
+        m_status_label->setText(toggledToGeoGebra
+            ? tr("Switched formula to GeoGebra graph.")
+            : tr("Switched GeoGebra block to LaTeX formula."));
+    }
+}
+
+void MainWindow::convertGeoGebraToLatex(WorkspaceView *view, const core::GeoGebraSpec &spec) {
+    if (!view || view != m_active_view || !view->session || view->session->owner->isReadOnly()) return;
+    const QString source = view->session->owner->toPlainText();
+    const int revision = view->session->owner->document()->revision();
+    const auto fEdit = core::buildGeoGebraToLatexEdit(source, spec);
+    if (!fEdit.isValid()) return;
+    applyMarkdownEdit(view, revision, {{{fEdit.position, fEdit.removed, fEdit.inserted}}, fEdit.caret});
+    if (m_status_label) m_status_label->setText(tr("Switched GeoGebra block to LaTeX formula."));
+}
+
+void MainWindow::saveGeoGebraState(WorkspaceView *view, const core::GeoGebraSpec &spec, const QByteArray &ggbBytes) {
+    if (!view || view != m_active_view || !view->session || view->session->owner->isReadOnly()) return;
+
+    if (spec.kind == core::GeoGebraSpec::Kind::FencedBlock) {
+        const QString source = view->session->owner->toPlainText();
+        if (spec.sourceBegin < 0 || spec.sourceEnd <= spec.sourceBegin || spec.sourceEnd > source.size()) return;
+        const int revision = view->session->owner->document()->revision();
+        const QString replacement = core::serializeGeoGebraFence(spec);
+        const qsizetype oldCaret = view->mode == 3 ? view->live->sourcePosition() : view->editor->textCursor().position();
+        const qsizetype delta = replacement.size() - (spec.sourceEnd - spec.sourceBegin);
+        qsizetype nextCaret = -1;
+        if (oldCaret > spec.sourceEnd) nextCaret = oldCaret + delta;
+        else if (oldCaret >= spec.sourceBegin) {
+            nextCaret = spec.sourceBegin > 0 ? spec.sourceBegin - 1 : spec.sourceBegin + replacement.size() + 1;
+        }
+        applyMarkdownEdit(view, revision, {{{spec.sourceBegin, spec.sourceEnd - spec.sourceBegin, replacement}},
+                                           nextCaret});
+        m_status_label->setText(tr("GeoGebra graph saved to note."));
+        return;
+    }
+
+    if (!m_vault.isOpen() || ggbBytes.isEmpty()) return;
+    const QString rel = view->live->resolveAttachmentPath(spec.attachmentTarget, spec.attachmentWikilink);
+    if (rel.isEmpty()) {
+        onSyncFailed(tr("Cannot resolve GeoGebra attachment path: %1").arg(spec.attachmentTarget));
+        return;
+    }
+
+    const bool published = std::any_of(m_attachment_statuses.cbegin(), m_attachment_statuses.cend(), [&](const auto &st) {
+        return st.path == rel && st.state != QStringLiteral("pending");
+    });
+
+    const QString root = m_vault.rootPath();
+    const QString recovery = QDir(root).filePath(QStringLiteral(".kb/recovery"));
+
+    if (!published) {
+        QString dest, err;
+        if (!m_vault.resolvePath(rel, &dest, &err)) {
+            onSyncFailed(err);
+            return;
+        }
+        QDir().mkpath(QFileInfo(dest).absolutePath());
+        const auto res = core::AtomicFile::writeAtomic(dest, ggbBytes);
+        if (!res.success) {
+            onSyncFailed(tr("Failed to save .ggb file: %1").arg(res.error_message));
+            return;
+        }
+        refreshDocumentViews(view->session);
+        m_status_label->setText(tr("Updated %1").arg(rel));
+        return;
+    }
+
+    // Published attachments are immutable on the sync server; write a versioned copy and update the note link.
+    const QFileInfo origInfo(rel);
+    QString nextRel, nextDest, err;
+    for (int copy = 1; copy < 10000; ++copy) {
+        const auto candidate = QStringLiteral("assets/%1 (%2).ggb").arg(origInfo.completeBaseName()).arg(copy);
+        if (!m_vault.resolvePath(candidate, &nextDest, &err)) break;
+        const bool known = std::any_of(m_attachment_statuses.cbegin(), m_attachment_statuses.cend(), [&](const auto &st) {
+            return st.path == candidate;
+        });
+        if (!known && !QFileInfo::exists(nextDest)) {
+            nextRel = candidate;
+            break;
+        }
+        nextDest.clear();
+    }
+    if (nextRel.isEmpty()) {
+        onSyncFailed(err.isEmpty() ? tr("Cannot choose an unused .ggb version name") : err);
+        return;
+    }
+    QDir().mkpath(QFileInfo(nextDest).absolutePath());
+    const auto res = core::AtomicFile::writeAtomic(nextDest, ggbBytes);
+    if (!res.success) {
+        onSyncFailed(tr("Failed to save .ggb copy: %1").arg(res.error_message));
+        return;
+    }
+
+    const QString source = view->session->owner->toPlainText();
+    if (spec.sourceBegin >= 0 && spec.sourceEnd > spec.sourceBegin && spec.sourceEnd <= source.size()) {
+        const int revision = view->session->owner->document()->revision();
+        const QString target = QDir(QFileInfo(view->session->owner->filePath()).absolutePath()).relativeFilePath(nextDest);
+        const QString link = spec.attachmentWikilink
+            ? QStringLiteral("![[%1]]").arg(nextRel)
+            : QStringLiteral("![%1](%2)").arg(QFileInfo(nextRel).fileName(),
+                QString::fromLatin1(QUrl::toPercentEncoding(target, QByteArray("/-._~"))));
+        applyMarkdownEdit(view, revision, {{{spec.sourceBegin, spec.sourceEnd - spec.sourceBegin, link}}, spec.sourceBegin});
+    }
+    m_status_label->setText(tr("Saved new attachment version: %1").arg(nextRel));
+    if (m_sync_worker) triggerSync();
+}
+
+void MainWindow::exportGeoGebraAttachment(WorkspaceView *view, const core::GeoGebraSpec &spec, const QByteArray &ggbBytes) {
+    if (!view || view != m_active_view || !view->session || view->session->owner->isReadOnly()) return;
+    if (!m_vault.isOpen() || ggbBytes.isEmpty()) return;
+
+    const QString root = m_vault.rootPath();
+    const QString recovery = QDir(root).filePath(QStringLiteral(".kb/recovery"));
+    const QString base = QFileInfo(view->session->owner->filePath()).completeBaseName();
+    QString rel, dest, err;
+    for (int idx = 1; idx < 10000; ++idx) {
+        const auto candidate = QStringLiteral("assets/%1-graph-%2.ggb").arg(base).arg(idx);
+        if (!m_vault.resolvePath(candidate, &dest, &err)) break;
+        const bool known = std::any_of(m_attachment_statuses.cbegin(), m_attachment_statuses.cend(), [&](const auto &st) {
+            return st.path == candidate;
+        });
+        if (!known && !QFileInfo::exists(dest)) {
+            rel = candidate;
+            break;
+        }
+        dest.clear();
+    }
+    if (rel.isEmpty()) {
+        onSyncFailed(err.isEmpty() ? tr("Cannot choose an unused .ggb filename") : err);
+        return;
+    }
+
+    QDir().mkpath(QFileInfo(dest).absolutePath());
+    const auto res = core::AtomicFile::writeAtomic(dest, ggbBytes);
+    if (!res.success) {
+        onSyncFailed(tr("Failed to export .ggb file: %1").arg(res.error_message));
+        return;
+    }
+
+    const QString source = view->session->owner->toPlainText();
+    if (spec.sourceBegin >= 0 && spec.sourceEnd > spec.sourceBegin && spec.sourceEnd <= source.size()) {
+        const int revision = view->session->owner->document()->revision();
+        const QString target = QDir(QFileInfo(view->session->owner->filePath()).absolutePath()).relativeFilePath(dest);
+        const QString link = QStringLiteral("![%1](%2)").arg(QFileInfo(rel).fileName(),
+            QString::fromLatin1(QUrl::toPercentEncoding(target, QByteArray("/-._~"))));
+        applyMarkdownEdit(view, revision, {{{spec.sourceBegin, spec.sourceEnd - spec.sourceBegin, link}}, spec.sourceBegin});
+    }
+    m_status_label->setText(tr("Exported GeoGebra graph to %1").arg(rel));
+    if (m_sync_worker) triggerSync();
+}
+
+void MainWindow::updateGeoGebraMetadata(WorkspaceView *view, const core::GeoGebraSpec &spec) {
+    if (!view || view != m_active_view || !view->session || view->session->owner->isReadOnly()) return;
+    const QString source = view->session->owner->toPlainText();
+    if (spec.sourceBegin < 0 || spec.sourceEnd <= spec.sourceBegin || spec.sourceEnd > source.size()) return;
+    const int revision = view->session->owner->document()->revision();
+    const QString replacement = spec.kind == core::GeoGebraSpec::Kind::FencedBlock
+        ? core::serializeGeoGebraFence(spec)
+        : (spec.attachmentWikilink
+               ? QStringLiteral("![[%1|%2]]").arg(spec.attachmentTarget).arg(spec.height)
+               : QStringLiteral("![%1](%2)").arg(spec.height).arg(
+                     QString::fromLatin1(QUrl::toPercentEncoding(spec.attachmentTarget, QByteArray("/-._~")))));
+
+    const qsizetype oldCaret = view->mode == 3 ? view->live->sourcePosition() : view->editor->textCursor().position();
+    const qsizetype delta = replacement.size() - (spec.sourceEnd - spec.sourceBegin);
+    qsizetype nextCaret = -1;
+    if (oldCaret > spec.sourceEnd) nextCaret = oldCaret + delta;
+    else if (oldCaret >= spec.sourceBegin) {
+        nextCaret = spec.sourceBegin > 0 ? spec.sourceBegin - 1 : spec.sourceBegin + replacement.size() + 1;
+    }
+    applyMarkdownEdit(view, revision, {{{spec.sourceBegin, spec.sourceEnd - spec.sourceBegin, replacement}},
+                                       nextCaret});
+}
+
 void MainWindow::onActionAddAttachment() {
     if (vaultWriteRestricted()) return;
     if (!m_vault.isOpen()) return;
@@ -688,9 +987,9 @@ void MainWindow::importAttachment(const QString &source) {
             label.replace(QStringLiteral("["), QStringLiteral("\\["));
             label.replace(QStringLiteral("]"), QStringLiteral("\\]"));
             const auto suffix = QFileInfo(relative).suffix().toLower();
-            const bool image = QStringList{"png", "jpg", "jpeg", "gif", "webp", "bmp"}.contains(suffix);
+            const bool embeddable = QStringList{"png", "jpg", "jpeg", "gif", "webp", "bmp", "ggb"}.contains(suffix);
             auto cursor = insertion;
-            cursor.insertText(QStringLiteral("\n%1[%2](%3)\n").arg(image ? QStringLiteral("!") : QString(), label,
+            cursor.insertText(QStringLiteral("\n%1[%2](%3)\n").arg(embeddable ? QStringLiteral("!") : QString(), label,
                 QString::fromLatin1(QUrl::toPercentEncoding(target, QByteArray("/-._~")))));
         }
         m_status_label->setText(QStringLiteral("Attachment added: %1. Press F5 to sync; Tools > Attachments shows progress.").arg(relative));

@@ -2,6 +2,8 @@
 
 #include "core/table_edit.hpp"
 #include "ui/vault_preview.hpp"
+#include <QElapsedTimer>
+#include <QPair>
 #include <optional>
 
 class QMimeData;
@@ -49,10 +51,13 @@ protected:
     void focusOutEvent(QFocusEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    std::optional<QPair<qsizetype, qsizetype>> formulaRangeAtViewportPos(const QPoint &pos) const;
     bool selectionTouchesEmbed(int anchor, int position) const;
     bool replaceSelection(QString replacement, int direction = 0);
     bool moveCell(bool backward);
@@ -98,6 +103,11 @@ private:
         bool started{false};
     };
     std::optional<TableDrag> m_drag;
+    QElapsedTimer m_clickTimer;
+    QPoint m_clickOrigin;
+    int m_clickStage{0};
+    qsizetype m_pendingFormulaBegin{-1};
+    qsizetype m_pendingFormulaEnd{-1};
 };
 
 } // namespace ui

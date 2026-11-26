@@ -501,6 +501,22 @@ MainWindow::WorkspaceView *MainWindow::addDocumentView(const std::shared_ptr<Doc
     connect(view->live, &LivePreview::tableEditRequested, view->page, [this, view](int revision, const core::TableEdit &edit) {
         applyMarkdownEdit(view, revision, edit);
     });
+    connect(view->live, &VaultPreviewBrowser::geoGebraSaveRequested, view->page,
+            [this, view](const core::GeoGebraSpec &spec, const QByteArray &ggbBytes) {
+                saveGeoGebraState(view, spec, ggbBytes);
+            });
+    connect(view->live, &VaultPreviewBrowser::geoGebraExportRequested, view->page,
+            [this, view](const core::GeoGebraSpec &spec, const QByteArray &ggbBytes) {
+                exportGeoGebraAttachment(view, spec, ggbBytes);
+            });
+    connect(view->live, &VaultPreviewBrowser::geoGebraMetadataChanged, view->page,
+            [this, view](const core::GeoGebraSpec &spec) {
+                updateGeoGebraMetadata(view, spec);
+            });
+    connect(view->live, &VaultPreviewBrowser::geoGebraConvertToLatexRequested, view->page,
+            [this, view](const core::GeoGebraSpec &spec) {
+                convertGeoGebraToLatex(view, spec);
+            });
     connect(view->live, &LivePreview::tableInteractionStarted, this, &MainWindow::dismissLinkCompletion);
     connect(view->editor->document(), &QTextDocument::contentsChange, view->page,
         [this, view](int, int removed, int added) {
@@ -602,15 +618,17 @@ void MainWindow::applyMarkdownEdit(WorkspaceView *view, int revision, const core
             document->setModified(true);
         }
         view->pinned = true;
-        const int caret = qBound(0, int(edit.caret), document->characterCount() - 1);
-        if (view->mode == 3) {
-            view->live->setSourceSelection(caret, caret);
-            view->live->ensureCursorVisible();
-        } else {
-            QTextCursor cursor(document);
-            cursor.setPosition(caret);
-            view->editor->setTextCursor(cursor);
-            view->editor->ensureCursorVisible();
+        if (edit.caret >= 0) {
+            const int caret = qBound(0, int(edit.caret), document->characterCount() - 1);
+            if (view->mode == 3) {
+                view->live->setSourceSelection(caret, caret);
+                view->live->ensureCursorVisible();
+            } else {
+                QTextCursor cursor(document);
+                cursor.setPosition(caret);
+                view->editor->setTextCursor(cursor);
+                view->editor->ensureCursorVisible();
+            }
         }
         scheduleAutosave(session);
         persistEditorChanges();

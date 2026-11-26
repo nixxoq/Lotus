@@ -81,6 +81,7 @@ private slots:
     void onActionSave();
     void onActionNoteHistory();
     void onActionRecoveryStorage();
+    void onActionInsertGeoGebra();
     void onActionAddAttachment();
     void onActionAttachments();
     void onActionRenameNote();
@@ -266,6 +267,11 @@ private:
                                quint64 generation, QDialog *storage_dialog);
     void showRecoveryArchiveResult(bool success, const QString &message, const QString &destination);
     void importAttachment(const QString &source);
+    void onActionToggleGeoGebra();
+    void convertGeoGebraToLatex(WorkspaceView *view, const core::GeoGebraSpec &spec);
+    void saveGeoGebraState(WorkspaceView *view, const core::GeoGebraSpec &spec, const QByteArray &ggbBytes);
+    void exportGeoGebraAttachment(WorkspaceView *view, const core::GeoGebraSpec &spec, const QByteArray &ggbBytes);
+    void updateGeoGebraMetadata(WorkspaceView *view, const core::GeoGebraSpec &spec);
     enum class PathAction { Rename, Associate, KeepBoth, ConfirmDeletion };
     bool changeDocumentPath(const QString &document_id, const QString &destination,
                             PathAction action, QString *error);
