@@ -1,4 +1,4 @@
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Test Sql Network WebSockets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Test Sql Network WebSockets WebEngineCore WebEngineWidgets)
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-0.1)
@@ -38,6 +38,8 @@ add_library(client_core STATIC
     src/core/file_watcher.cpp
     include/core/markdown_renderer.hpp
     src/core/markdown_renderer.cpp
+    include/core/geogebra_block.hpp
+    src/core/geogebra_block.cpp
     src/core/math_render.cpp
     src/core/frontmatter.cpp
     src/core/table_edit.cpp
@@ -104,6 +106,10 @@ add_library(client_core STATIC
     src/ui/main_window.cpp
     include/ui/vault_preview.hpp
     src/ui/vault_preview.cpp
+    include/ui/geogebra_scheme.hpp
+    src/ui/geogebra_scheme.cpp
+    include/ui/geogebra_widget.hpp
+    src/ui/geogebra_widget.cpp
     include/ui/live_preview.hpp
     src/ui/live_preview.cpp
     src/ui/live_preview_tables.cpp
@@ -125,6 +131,8 @@ target_link_libraries(client_core PUBLIC
     Qt6::Sql
     Qt6::Network
     Qt6::WebSockets
+    Qt6::WebEngineCore
+    Qt6::WebEngineWidgets
     ${CORE_ENGINE_LIB}
     ${CMAKE_DL_LIBS}
     Threads::Threads
