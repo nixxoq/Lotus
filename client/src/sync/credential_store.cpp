@@ -7,7 +7,7 @@
 #include <QThread>
 #include <QUrl>
 
-namespace sync {
+namespace kb_sync {
 namespace {
 
 QStringList attributes(const QString &serverUrl, const QString &vaultId, const QString &accountId) {
@@ -81,4 +81,4 @@ QString CredentialStore::load(const QString &serverUrl, const QString &vaultId, 
     return validToken(token) && token.toUtf8() == bytes ? token : QString();
 }
 
-} // namespace sync
+} // namespace kb_sync

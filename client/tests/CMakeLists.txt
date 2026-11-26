@@ -268,3 +268,8 @@ add_executable(test_workspace test_workspace.cpp)
 target_link_libraries(test_workspace PRIVATE client_core Qt6::Test)
 add_test(NAME test_workspace COMMAND test_workspace)
 set_tests_properties(test_workspace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(compile_sync_headers OBJECT compile_sync_headers.cpp)
+    target_link_libraries(compile_sync_headers PRIVATE client_core)
+endif()

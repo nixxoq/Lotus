@@ -10,7 +10,7 @@
 #include <atomic>
 #include <memory>
 
-namespace sync {
+namespace kb_sync {
 
 class SyncWorkerTask;
 
@@ -51,7 +51,7 @@ public slots:
     void requestAttachmentStatuses();
     void cancelAttachment(const QString &relative_path);
     void requestRevisionHistory(const QString &local_id);
-    void requestRevisionBody(const QString &local_id, const sync::RevisionInfo &revision);
+    void requestRevisionBody(const QString &local_id, const kb_sync::RevisionInfo &revision);
 
 signals:
     void localPreparationRequested();
@@ -63,9 +63,9 @@ signals:
     void documentMetadataChanged(const QString &document_id, const QString &old_path,
                                  const QString &new_path, bool deleted);
     void attachmentProgress(const QString &path, quint64 offset, quint64 total_size);
-    void attachmentStatuses(const QList<sync::AttachmentStatus> &statuses, const QString &error);
+    void attachmentStatuses(const QList<kb_sync::AttachmentStatus> &statuses, const QString &error);
     void revisionHistoryChanged(const QString &local_id);
-    void revisionHistoryReady(const QString &local_id, const QList<sync::RevisionInfo> &versions, const QString &error);
+    void revisionHistoryReady(const QString &local_id, const QList<kb_sync::RevisionInfo> &versions, const QString &error);
     void revisionBodyReady(const QString &local_id, const QString &revision_id, const QByteArray &body, const QString &error);
 
 private:
@@ -75,4 +75,4 @@ private:
     std::atomic<bool> m_running{false};
 };
 
-} // namespace sync
+} // namespace kb_sync

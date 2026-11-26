@@ -16,7 +16,7 @@
 #include <thread>
 #include <vector>
 
-using namespace sync;
+using namespace kb_sync;
 
 class TestSync : public QObject {
     Q_OBJECT

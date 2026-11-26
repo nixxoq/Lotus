@@ -52,16 +52,16 @@ static QByteArray bytes(const std::vector<uint8_t> &data) {
 
 static bool receive(ui::MainWindow &window, const QString &id, const QString &text, bool corrupt = false) {
     const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-    auto remote = sync::SynchronizedDocument::create(230);
+    auto remote = kb_sync::SynchronizedDocument::create(230);
     remote.applyUpdate({baseline.begin(), baseline.end()});
     const auto delta = remote.replaceText(text.toStdString());
-    auto transport = std::make_shared<sync::MockSyncTransport>();
+    auto transport = std::make_shared<kb_sync::MockSyncTransport>();
     if (!window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1)) return false;
     transport->addRemoteDelta(id, remote.clientId(), 1, bytes(delta));
     if (corrupt) transport->addRemoteDelta(id, remote.clientId(), 2, QByteArray("invalid CRDT update"));
-    auto target = sync::SynchronizedDocument::create(231);
+    auto target = kb_sync::SynchronizedDocument::create(231);
     target.applyUpdate({baseline.begin(), baseline.end()});
-    sync::SyncEngine engine(window.changeQueue(), transport);
+    kb_sync::SyncEngine engine(window.changeQueue(), transport);
     int applied = 0;
     const bool success = engine.pullAndApplyRemoteDeltas(id, target, &applied);
     return success == !corrupt && applied == 1;
@@ -94,7 +94,7 @@ private slots:
         QVERIFY(recovered.waitForFinished(10000));
         QCOMPARE(recovered.exitStatus(), QProcess::NormalExit);
         QCOMPARE(recovered.exitCode(), 0);
-        sync::ChangeQueue queue;
+        kb_sync::ChangeQueue queue;
         QVERIFY(queue.open(directory.filePath(".kb/sync_queue.sqlite")));
         QCOMPARE(queue.documents().size(), 1);
         QCOMPARE(queue.getLocalDocumentId("new.md"), id);
@@ -240,7 +240,7 @@ private slots:
         QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
         QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
         QVERIFY(index.search(QStringLiteral("Oldneedle")).isEmpty());
-        sync::ChangeQueue queue;
+        kb_sync::ChangeQueue queue;
         QVERIFY(queue.open(dir.filePath(QStringLiteral(".kb/sync_queue.sqlite"))));
         const auto id = queue.getLocalDocumentId(QStringLiteral("note.md"));
         QCOMPARE(queue.getDocumentCursor(id), int64_t(101));
@@ -350,7 +350,7 @@ private slots:
                 QVERIFY(query.exec(QStringLiteral("CREATE TRIGGER fail_projection BEFORE UPDATE ON %1 BEGIN SELECT RAISE(ABORT, 'projection failed'); END").arg(QLatin1String(table))));
             }
             core::Vault vault(dir.path());
-            auto result = sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
+            auto result = kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
             QVERIFY(!result.success);
             QVERIFY(!result.error.isEmpty());
             QCOMPARE(window.changeQueue().getDocumentFileHash(id), baseline);
@@ -362,7 +362,7 @@ private slots:
                 QVERIFY(query.exec(QStringLiteral("DROP TRIGGER fail_projection")));
                 QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
             }
-            result = sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
+            result = kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
             QVERIFY2(result.success, qPrintable(result.error));
             QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
             QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
@@ -468,7 +468,7 @@ private slots:
         const auto secondPath = second.filePath(QStringLiteral("second.md"));
         QVERIFY(writeFile(secondPath, "Second vault external text"));
         QVERIFY(window.changeQueue().ensureLocalDocument(QStringLiteral("second.md"), id, QStringLiteral("second-vault")));
-        auto replica = sync::SynchronizedDocument::create();
+        auto replica = kb_sync::SynchronizedDocument::create();
         (void)replica.replaceText("Should not be projected");
         QVERIFY(window.changeQueue().setDocumentSnapshot(id, bytes(replica.encodeUpdate())));
         QVERIFY(QMetaObject::invokeMethod(&window, "onSyncCompleted", Q_ARG(int, 0), Q_ARG(int, 0)));
@@ -536,13 +536,13 @@ private slots:
         const auto baseline = window.changeQueue().getDocumentFileHash(id);
         const auto invalid = QByteArray::fromHex("fffefd");
         QVERIFY(writeFile(path, invalid));
-        QVERIFY(!sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
+        QVERIFY(!kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
         QCOMPARE(readFile(path), invalid);
         const auto target = outside.filePath(QStringLiteral("outside.md"));
         QVERIFY(writeFile(target, "Do not touch"));
         QVERIFY(QFile::remove(path));
         QVERIFY(QFile::link(target, path));
-        QVERIFY(!sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
+        QVERIFY(!kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
         QCOMPARE(readFile(target), QByteArray("Do not touch"));
         QCOMPARE(window.changeQueue().getDocumentFileHash(id), baseline);
     }
@@ -602,7 +602,7 @@ private slots:
         core::Vault vault(dir.path());
         indexer::Database index;
         QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
-        const auto result = sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
+        const auto result = kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
         QVERIFY2(result.success, qPrintable(result.error));
         QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
         QCOMPARE(result.preserved_path.isEmpty(), missing);

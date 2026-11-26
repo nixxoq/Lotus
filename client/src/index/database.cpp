@@ -508,7 +508,7 @@ VaultSearchResults Database::searchVault(const QString &db_path, const QString &
     };
     const auto addTagNote = [&](const QString &path, const QString &title) {
         if (results.notes.size() == noteLimit) results.limited = true;
-        else results.notes.append({path, title, {}});
+        else results.notes.append(SearchNote{path, title, {}});
     };
 
     QSet<QString> openPaths;

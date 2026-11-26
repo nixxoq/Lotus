@@ -11,7 +11,7 @@
 #include <QVariant>
 #include <algorithm>
 
-namespace sync {
+namespace kb_sync {
 
 
 
@@ -1312,4 +1312,4 @@ void ChangeQueue::clear() {
     q.exec(QStringLiteral("DELETE FROM sync_rename_link_updates;"));
 }
 
-} // namespace sync
+} // namespace kb_sync

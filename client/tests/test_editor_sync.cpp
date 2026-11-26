@@ -82,13 +82,13 @@ class TestEditorSync : public QObject {
         QFile file(path);
         return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
     }
-    static QByteArray snapshot(sync::SynchronizedDocument &document) {
+    static QByteArray snapshot(kb_sync::SynchronizedDocument &document) {
         const auto bytes = document.encodeUpdate();
         return QByteArray(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     }
-    static QString storedText(sync::ChangeQueue &queue, const QString &id) {
+    static QString storedText(kb_sync::ChangeQueue &queue, const QString &id) {
         const auto bytes = queue.getDocumentSnapshot(id);
-        auto document = sync::SynchronizedDocument::create();
+        auto document = kb_sync::SynchronizedDocument::create();
         document.applyUpdate(std::vector<uint8_t>(bytes.begin(), bytes.end()));
         return QString::fromStdString(document.getText("default"));
     }
@@ -461,7 +461,7 @@ private slots:
         const auto path = root.filePath(QStringLiteral("linked.db"));
         QVERIFY(::link(QFile::encodeName(target).constData(), QFile::encodeName(path).constData()) == 0);
         const auto original = readFile(target);
-        sync::ChangeQueue queue;
+        kb_sync::ChangeQueue queue;
         indexer::Database index;
         QVERIFY(!queue.open(path));
         QVERIFY(!index.open(path));
@@ -490,7 +490,7 @@ private slots:
         swapTarget = QFile::encodeName(target);
         swapTrigger = QByteArray("local.db-journal");
         if (queue) {
-            sync::ChangeQueue storage;
+            kb_sync::ChangeQueue storage;
             QVERIFY(!storage.open(database));
         } else {
             indexer::Database storage;
@@ -594,7 +594,7 @@ private slots:
         ui::MainWindow window(dir.path());
         QVERIFY(window.openFile(path));
         const QString id = window.changeQueue().getLocalDocumentId(QStringLiteral("note.md"));
-        auto remote = sync::SynchronizedDocument::create(903);
+        auto remote = kb_sync::SynchronizedDocument::create(903);
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", remotePosition, "X");
@@ -605,13 +605,13 @@ private slots:
         cursor.insertText(inserted);
         QCOMPARE(storedText(window.changeQueue(), id), window.editor()->toPlainText());
 
-        auto merged = sync::SynchronizedDocument::create(904);
+        auto merged = kb_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
-        auto transport = std::make_shared<sync::MockSyncTransport>();
+        auto transport = std::make_shared<kb_sync::MockSyncTransport>();
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
         transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
-        sync::SyncEngine engine(window.changeQueue(), transport);
+        kb_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, merged));
         const int pending = window.changeQueue().pendingCount();
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
@@ -621,7 +621,7 @@ private slots:
         QVERIFY(window.editor()->document()->isModified());
         QCOMPARE(readFile(path), base.toUtf8());
 
-        auto peer = sync::SynchronizedDocument::create(905);
+        auto peer = kb_sync::SynchronizedDocument::create(905);
         peer.applyUpdate({baseline.begin(), baseline.end()});
         for (const auto &change : window.changeQueue().peekPending(100)) {
             peer.applyUpdate({change.delta_blob.begin(), change.delta_blob.end()});
@@ -639,19 +639,19 @@ private slots:
         ui::MainWindow window(dir.path());
         QVERIFY(window.openFile(path));
         const QString id = window.changeQueue().getLocalDocumentId(QStringLiteral("note.md"));
-        auto remote = sync::SynchronizedDocument::create(903);
+        auto remote = kb_sync::SynchronizedDocument::create(903);
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", 4, " remote");
         QVERIFY(writeFile(path, "external base"));
         QVERIFY(window.editor()->reloadFromDisk());
-        auto merged = sync::SynchronizedDocument::create(904);
+        auto merged = kb_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
-        auto transport = std::make_shared<sync::MockSyncTransport>();
+        auto transport = std::make_shared<kb_sync::MockSyncTransport>();
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
         transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
-        sync::SyncEngine engine(window.changeQueue(), transport);
+        kb_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, merged));
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
         QCOMPARE(window.editor()->toPlainText(), QStringLiteral("external base remote"));
@@ -677,7 +677,7 @@ private slots:
         window.editor()->redo();
         QCOMPARE(window.editor()->toPlainText(), QString::fromUtf8("я🚀\n\nя"));
         QCOMPARE(storedText(window.changeQueue(), id), window.editor()->toPlainText());
-        auto peer = sync::SynchronizedDocument::create(906);
+        auto peer = kb_sync::SynchronizedDocument::create(906);
         for (const auto &change : window.changeQueue().peekPending(100)) {
             peer.applyUpdate({change.delta_blob.begin(), change.delta_blob.end()});
         }
@@ -726,19 +726,19 @@ private slots:
         QVERIFY(window.openFile(path));
         const QString id = window.changeQueue().getLocalDocumentId(QStringLiteral("note.md"));
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto remote = sync::SynchronizedDocument::create(903);
+        auto remote = kb_sync::SynchronizedDocument::create(903);
         remote.applyUpdate(std::vector<uint8_t>(baseline.begin(), baseline.end()));
         remote.insertText("default", 0, "Remote ");
         auto cursor = window.editor()->textCursor();
         cursor.movePosition(QTextCursor::End);
         cursor.insertText(QString::fromUtf8(" локально 🚀"));
-        auto transport = std::make_shared<sync::MockSyncTransport>();
+        auto transport = std::make_shared<kb_sync::MockSyncTransport>();
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
         transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
-        auto persisted = sync::SynchronizedDocument::create(904);
+        auto persisted = kb_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         persisted.applyUpdate(std::vector<uint8_t>(local.begin(), local.end()));
-        sync::SyncEngine engine(window.changeQueue(), transport);
+        kb_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, persisted));
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
         QCOMPARE(window.editor()->toPlainText(), QString::fromUtf8("Remote Основа 😀 локально 🚀"));
@@ -850,7 +850,7 @@ private slots:
         QCOMPARE(storedText(window.changeQueue(), id), window.editor()->toPlainText());
         QCOMPARE(readFile(path), window.editor()->toPlainText().toUtf8());
         QCOMPARE(window.changeQueue().pendingCount(), pending + 1);
-        auto peer = sync::SynchronizedDocument::create(907);
+        auto peer = kb_sync::SynchronizedDocument::create(907);
         for (const auto &change : window.changeQueue().peekPending(100)) {
             peer.applyUpdate({change.delta_blob.begin(), change.delta_blob.end()});
         }
@@ -952,7 +952,7 @@ private slots:
         QVERIFY(window.openFile(dir.filePath(before)));
         const QString id = window.changeQueue().getLocalDocumentId(before);
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto remote = sync::SynchronizedDocument::create(90333);
+        auto remote = kb_sync::SynchronizedDocument::create(90333);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", 0, "remote ");
         auto cursor = window.editor()->textCursor();
@@ -976,7 +976,7 @@ private slots:
             QCOMPARE(after_pending.at(i).document_id, id);
             QCOMPARE(after_pending.at(i).delta_blob, pending.at(i).delta_blob);
         }
-        auto merged = sync::SynchronizedDocument::create();
+        auto merged = kb_sync::SynchronizedDocument::create();
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
         merged.applyUpdate(remote.encodeUpdate());
@@ -1408,7 +1408,7 @@ private slots:
         QVERIFY(writeFile(dir.filePath(first), "first"));
         QVERIFY(writeFile(dir.filePath(second), "second"));
         QString first_id, second_id;
-        QList<sync::QueuedChange> original_changes;
+        QList<kb_sync::QueuedChange> original_changes;
         {
             ui::MainWindow window(dir.path());
             QVERIFY(window.openFile(dir.filePath(first)));

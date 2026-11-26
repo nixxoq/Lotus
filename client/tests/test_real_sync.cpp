@@ -58,7 +58,7 @@
 #include <QTextDocument>
 #include <QUuid>
 
-using namespace sync;
+using namespace kb_sync;
 
 class RegistrationReplyLossTransport : public HttpSyncTransport {
 public:
@@ -975,7 +975,7 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
         }
 
         // Wait for SyncWorker to push change
-        QSignalSpy spy_alice(alice_win.syncWorker(), &sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_alice(alice_win.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
         alice_win.triggerSync();
         QTRY_VERIFY_WITH_TIMEOUT(!spy_alice.isEmpty(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(alice_win.changeQueue().pendingCount(), 0, 10000);
@@ -1005,8 +1005,8 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
         bob_win.configureSync(m_base_url, auth.token, server_vault_id);
         QVERIFY(bob_win.openFile(bob_note_path));
 
-        QSignalSpy spy_bob_applied(bob_win.syncWorker(), &sync::SyncWorker::remoteDeltasApplied);
-        QSignalSpy spy_bob_done(bob_win.syncWorker(), &sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_bob_applied(bob_win.syncWorker(), &kb_sync::SyncWorker::remoteDeltasApplied);
+        QSignalSpy spy_bob_done(bob_win.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
 
         bob_win.triggerSync();
         QTRY_VERIFY_WITH_TIMEOUT(!spy_bob_done.isEmpty(), 10000);
@@ -1061,7 +1061,7 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
 
         // Reconnect to live server
         alice_restarted.configureSync(m_base_url, auth.token, server_vault_id);
-        QSignalSpy spy_restarted(alice_restarted.syncWorker(), &sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_restarted(alice_restarted.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
         alice_restarted.triggerSync();
         QVERIFY(spy_restarted.wait(5000));
         QCOMPARE(alice_restarted.changeQueue().pendingCount(), 0);
@@ -1074,7 +1074,7 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
         bob_win.configureSync(m_base_url, auth.token, server_vault_id);
         QVERIFY(bob_win.openFile(bob_note_path));
 
-        QSignalSpy spy_bob(bob_win.syncWorker(), &sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_bob(bob_win.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
         bob_win.triggerSync();
         QVERIFY(spy_bob.wait(5000));
 
@@ -2717,7 +2717,7 @@ void TestRealSync::test_restore_reconfirms_after_peer_edit() {
     QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), QStringLiteral("base first"), 6500);
     const auto revisions = a.changeQueue().listRevisions(id);
     QVERIFY(revisions.size() >= 4);
-    QCOMPARE(revisions.front().kind, sync::RevisionKind::Restore);
+    QCOMPARE(revisions.front().kind, kb_sync::RevisionKind::Restore);
     QCOMPARE(a.changeQueue().revisionBody(id, revisions.at(1).id).value(), beforeRestore.toUtf8());
     editor->undo();
     QCOMPARE(editor->toPlainText(), beforeRestore);

@@ -6,7 +6,7 @@
 
 namespace core { class Vault; }
 
-namespace sync {
+namespace kb_sync {
 
 class ChangeQueue;
 
@@ -34,6 +34,6 @@ bool recoverRevisionIntents(ChangeQueue &queue, const core::Vault &vault, QStrin
 bool recoverRevisionIntent(ChangeQueue &queue, const core::Vault &vault,
                            const QString &local_id, QString *error);
 
-} // namespace sync
+} // namespace kb_sync
 
-Q_DECLARE_METATYPE(sync::RevisionInfo)
+Q_DECLARE_METATYPE(kb_sync::RevisionInfo)

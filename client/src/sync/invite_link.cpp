@@ -4,7 +4,7 @@
 #include <QRegularExpression>
 #include <QUrlQuery>
 
-namespace sync {
+namespace kb_sync {
 
 std::optional<QUrl> sharingOrigin(const QUrl &url) {
     if (!url.isValid() || url.host().isEmpty() || url.authority().contains(u'@') || url.hasQuery() ||
@@ -36,4 +36,4 @@ std::optional<InviteLink> parseInviteLink(const QString &text) {
     return InviteLink{*origin, token};
 }
 
-} // namespace sync
+} // namespace kb_sync

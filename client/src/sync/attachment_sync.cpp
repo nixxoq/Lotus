@@ -29,7 +29,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 
-namespace sync {
+namespace kb_sync {
 namespace {
 constexpr quint64 chunkSize = 1024 * 1024;
 constexpr quint64 maximumSize = 256 * chunkSize;
@@ -553,4 +553,4 @@ bool AttachmentSync::synchronize(const QString &token, QString *error,
     }
     return firstError.isEmpty() || fail(error,firstError);
 }
-} // namespace sync
+} // namespace kb_sync

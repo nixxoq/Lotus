@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace sync {
+namespace kb_sync {
 
 class CoreEngineException : public std::runtime_error {
 public:
@@ -528,4 +528,4 @@ private:
 using DocumentHandle = SynchronizedDocument;
 using AwarenessHandle = SynchronizedAwareness;
 
-} // namespace sync
+} // namespace kb_sync

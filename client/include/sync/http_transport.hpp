@@ -14,7 +14,7 @@
 #include <memory>
 #include <mutex>
 
-namespace sync {
+namespace kb_sync {
 
 /**
  * Real Qt Network HTTP transport communicating with the Rust Axum backend server.
@@ -177,4 +177,4 @@ private:
     std::atomic<quint64> m_cancellation_generation{0};
 };
 
-} // namespace sync
+} // namespace kb_sync

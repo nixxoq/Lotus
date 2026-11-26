@@ -4,7 +4,7 @@
 #include <QList>
 #include <QString>
 
-namespace sync {
+namespace kb_sync {
 
 struct AttachmentInfo {
     QString id, vault_id, path, sha256, state;
@@ -33,4 +33,4 @@ struct AttachmentChunkResult {
     QString sha256, error_message;
 };
 
-} // namespace sync
+} // namespace kb_sync

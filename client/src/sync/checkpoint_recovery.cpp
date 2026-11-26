@@ -9,7 +9,7 @@
 #include <QDir>
 #include <QFile>
 
-namespace sync {
+namespace kb_sync {
 namespace {
 
 QByteArray hash(const QByteArray &bytes) {
@@ -89,4 +89,4 @@ RecoveryResult materializeCheckpoint(ChangeQueue &queue, const core::Vault &vaul
     }
 }
 
-} // namespace sync
+} // namespace kb_sync

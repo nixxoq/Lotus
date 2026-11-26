@@ -62,38 +62,38 @@ private slots:
     }
     void storeUsesStdinAndCanonicalOrigin() {
         QVERIFY(std::async(std::launch::async, [] {
-            return sync::CredentialStore::store(server, vault, token);
+            return kb_sync::CredentialStore::store(server, vault, token);
         }).get());
     }
     void loadPreservesTokenBytes() {
         QCOMPARE(std::async(std::launch::async, [] {
-            return sync::CredentialStore::load(server, vault);
+            return kb_sync::CredentialStore::load(server, vault);
         }).get(), token);
     }
     void vaultAndServerIsolation() {
         QVERIFY(std::async(std::launch::async, [] {
-            return sync::CredentialStore::load(server, "other-vault").isEmpty()
-                && sync::CredentialStore::load("https://other.example", vault).isEmpty()
-                && sync::CredentialStore::load("http://example.com", vault).isEmpty()
-                && sync::CredentialStore::load("https://example.com:444", vault).isEmpty();
+            return kb_sync::CredentialStore::load(server, "other-vault").isEmpty()
+                && kb_sync::CredentialStore::load("https://other.example", vault).isEmpty()
+                && kb_sync::CredentialStore::load("http://example.com", vault).isEmpty()
+                && kb_sync::CredentialStore::load("https://example.com:444", vault).isEmpty();
         }).get());
     }
     void credentialsAreScopedToTheAccount() {
         qputenv("KB_CREDENTIAL_TEST_MODE", "account");
         QVERIFY(std::async(std::launch::async, [] {
-            return sync::CredentialStore::store(server, vault, token, "alice")
-                && sync::CredentialStore::load(server, vault, "alice") == token
-                && sync::CredentialStore::load(server, vault, "bob").isEmpty()
-                && sync::CredentialStore::load(server, vault).isEmpty();
+            return kb_sync::CredentialStore::store(server, vault, token, "alice")
+                && kb_sync::CredentialStore::load(server, vault, "alice") == token
+                && kb_sync::CredentialStore::load(server, vault, "bob").isEmpty()
+                && kb_sync::CredentialStore::load(server, vault).isEmpty();
         }).get());
     }
     void secureInviteOriginsAndDesktopHandoff() {
         const auto secret = QString(43, u'a');
-        const auto invite = sync::parseInviteLink(QStringLiteral("https://example.com/join#") + secret);
+        const auto invite = kb_sync::parseInviteLink(QStringLiteral("https://example.com/join#") + secret);
         QVERIFY(invite);
         QCOMPARE(invite->origin, QUrl("https://example.com"));
         QCOMPARE(invite->token, secret);
-        const auto desktop = sync::parseInviteLink(
+        const auto desktop = kb_sync::parseInviteLink(
             QStringLiteral("localfirstkb://join?server=http%3A%2F%2F127.0.0.1%3A8080#") + secret);
         QVERIFY(desktop);
         QCOMPARE(desktop->origin, QUrl("http://127.0.0.1:8080"));
@@ -102,40 +102,40 @@ private slots:
                                   QStringLiteral("https://someone@example.com/join#"),
                                   QStringLiteral("localfirstkb://join?server=https://example.com&server=https://evil.test#"),
                                   QStringLiteral("localfirstkb://join?server=https://example.com/foo#")})
-            QVERIFY(!sync::parseInviteLink(prefix + secret));
+            QVERIFY(!kb_sync::parseInviteLink(prefix + secret));
     }
 
     void unavailableTool() {
         QVERIFY(QFile::remove(m_directory.filePath(QStringLiteral("secret-tool"))));
         QVERIFY(std::async(std::launch::async, [] {
-            return !sync::CredentialStore::store(server, vault, token)
-                && sync::CredentialStore::load(server, vault).isEmpty();
+            return !kb_sync::CredentialStore::store(server, vault, token)
+                && kb_sync::CredentialStore::load(server, vault).isEmpty();
         }).get());
     }
     void unavailableKeyring() {
         qputenv("KB_CREDENTIAL_TEST_MODE", "failure");
         QVERIFY(std::async(std::launch::async, [] {
-            return !sync::CredentialStore::store(server, vault, token)
-                && sync::CredentialStore::load(server, vault).isEmpty();
+            return !kb_sync::CredentialStore::store(server, vault, token)
+                && kb_sync::CredentialStore::load(server, vault).isEmpty();
         }).get());
     }
     void invalidCredentialsAreRejected() {
         QVERIFY(std::async(std::launch::async, [] {
-            return !sync::CredentialStore::store(server, vault, token + '\n')
-                && !sync::CredentialStore::store(server, {}, token)
-                && sync::CredentialStore::load("file:///tmp/vault", vault).isEmpty();
+            return !kb_sync::CredentialStore::store(server, vault, token + '\n')
+                && !kb_sync::CredentialStore::store(server, {}, token)
+                && kb_sync::CredentialStore::load("file:///tmp/vault", vault).isEmpty();
         }).get());
         qputenv("KB_CREDENTIAL_TEST_MODE", "invalid-utf8");
         QVERIFY(std::async(std::launch::async, [] {
-            return sync::CredentialStore::load(server, vault).isEmpty();
+            return kb_sync::CredentialStore::load(server, vault).isEmpty();
         }).get());
     }
     void applicationThreadNeverBlocks() {
         QElapsedTimer elapsed;
         elapsed.start();
         qputenv("KB_CREDENTIAL_TEST_MODE", "timeout");
-        QVERIFY(!sync::CredentialStore::store(server, vault, token));
-        QVERIFY(sync::CredentialStore::load(server, vault).isEmpty());
+        QVERIFY(!kb_sync::CredentialStore::store(server, vault, token));
+        QVERIFY(kb_sync::CredentialStore::load(server, vault).isEmpty());
         QVERIFY(elapsed.elapsed() < 1000);
     }
     void subprocessHasDeadline() {
@@ -143,7 +143,7 @@ private slots:
         elapsed.start();
         qputenv("KB_CREDENTIAL_TEST_MODE", "timeout");
         QVERIFY(std::async(std::launch::async, [] {
-            return sync::CredentialStore::load(server, vault).isEmpty();
+            return kb_sync::CredentialStore::load(server, vault).isEmpty();
         }).get());
         QVERIFY(elapsed.elapsed() < 7000);
     }

@@ -13,7 +13,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
-using namespace sync;
+using namespace kb_sync;
 
 namespace {
 

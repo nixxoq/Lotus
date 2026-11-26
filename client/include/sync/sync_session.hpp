@@ -5,7 +5,7 @@
 
 #include <QSet>
 
-namespace sync {
+namespace kb_sync {
 
 class SyncSession {
 public:
@@ -47,4 +47,4 @@ private:
     bool m_read_only{};
 };
 
-} // namespace sync
+} // namespace kb_sync

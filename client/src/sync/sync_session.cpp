@@ -11,7 +11,7 @@
 #include <QUuid>
 #include <algorithm>
 
-namespace sync {
+namespace kb_sync {
 
 SyncSession::SyncSession(ChangeQueue &queue, std::shared_ptr<HttpSyncTransport> transport,
                          const QString &root, QString vault_id, bool read_only)
@@ -867,4 +867,4 @@ bool SyncSession::reconcile(const QString &token, Documents &documents, QStringL
     }
 }
 
-} // namespace sync
+} // namespace kb_sync

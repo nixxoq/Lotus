@@ -59,7 +59,7 @@ class TestWorkspace : public QObject {
     static QString stored(ui::MainWindow &window, const QString &path) {
         const auto id = window.changeQueue().getLocalDocumentId(path);
         const auto bytes = window.changeQueue().getDocumentSnapshot(id);
-        auto document = sync::SynchronizedDocument::create();
+        auto document = kb_sync::SynchronizedDocument::create();
         document.applyUpdate({bytes.begin(), bytes.end()});
         return QString::fromStdString(document.getText());
     }
@@ -672,7 +672,7 @@ private slots:
         QVERIFY(sourceOutline->isVisible());
         QVERIFY(sourceOutline->geometry().width() > columnGrip->width());
         auto id = window.changeQueue().getLocalDocumentId("Move.md");
-        auto peer = sync::SynchronizedDocument::create(812);
+        auto peer = kb_sync::SynchronizedDocument::create(812);
         const auto snapshot = window.changeQueue().getDocumentSnapshot(id);
         peer.applyUpdate({snapshot.begin(), snapshot.end()});
         peer.insertText("default", 0, "Peer\n\n");
@@ -1127,7 +1127,7 @@ private slots:
         live->setFocus();
         const auto id = window.changeQueue().getLocalDocumentId("Note.md");
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto peer = sync::SynchronizedDocument::create(17001);
+        auto peer = kb_sync::SynchronizedDocument::create(17001);
         peer.applyUpdate({baseline.begin(), baseline.end()});
         const int word = markdown.indexOf("spine");
         live->setSourceSelection(word, word + 5);
@@ -1351,7 +1351,7 @@ private slots:
         QCOMPARE(first, bom + QString::fromUtf8("# History\r\nFirst 😀\r\n").toUtf8());
         QVERIFY(editor->saveFile());
         QCOMPARE(window.changeQueue().listRevisions(id).size(), 1);
-        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, sync::RevisionKind::Save);
+        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, kb_sync::RevisionKind::Save);
 
         editor->moveCursor(QTextCursor::End);
         editor->insertPlainText("Second\n");
@@ -1359,7 +1359,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(read(path), first + "Second\r\n", 4000);
         const auto revisions = window.changeQueue().listRevisions(id);
         QCOMPARE(revisions.size(), 2);
-        QCOMPARE(revisions.front().kind, sync::RevisionKind::Autosave);
+        QCOMPARE(revisions.front().kind, kb_sync::RevisionKind::Autosave);
         QCOMPARE(window.changeQueue().revisionBody(id, revisions.back().id).value(), first);
 
         autosave->trigger();
@@ -1392,7 +1392,7 @@ private slots:
         });
         history->trigger();
         QCOMPARE(read(path), first);
-        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, sync::RevisionKind::Restore);
+        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, kb_sync::RevisionKind::Restore);
         editor->undo();
         QCOMPARE(editor->toPlainText(), second);
         QVERIFY(editor->saveFile());
@@ -1409,7 +1409,7 @@ private slots:
         auto *editor = window.editor();
         const auto id = window.changeQueue().getLocalDocumentId("History.md");
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto remote = sync::SynchronizedDocument::create(55241);
+        auto remote = kb_sync::SynchronizedDocument::create(55241);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", 0, "peer ");
         const auto update = remote.encodeUpdate();
@@ -1435,7 +1435,7 @@ private slots:
             wroteWhileTyping = read(path).endsWith('x');
         }
         QVERIFY(wroteWhileTyping);
-        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, sync::RevisionKind::Autosave);
+        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, kb_sync::RevisionKind::Autosave);
     }
 
     void liveLinkCompletionInTableAndAfterRemoteEdit() {
@@ -1481,7 +1481,7 @@ private slots:
 
         const auto id = window.changeQueue().getLocalDocumentId("Table.md");
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto peer = sync::SynchronizedDocument::create(17391);
+        auto peer = kb_sync::SynchronizedDocument::create(17391);
         peer.applyUpdate({baseline.begin(), baseline.end()});
         peer.insertText("default", 0, "Peer\n\n");
         const auto update = peer.encodeUpdate();

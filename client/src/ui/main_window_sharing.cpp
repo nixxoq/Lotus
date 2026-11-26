@@ -48,7 +48,7 @@
 namespace ui {
 namespace {
 
-using Http = sync::HttpSyncTransport;
+using Http = kb_sync::HttpSyncTransport;
 
 template <typename Call>
 auto serverCall(QWidget *parent, Call call) {
@@ -154,7 +154,7 @@ void MainWindow::joinSharedVault(const QString &supplied) {
 
 void MainWindow::connectVaultAccount(const QString &link) {
     const bool joining = !link.isEmpty();
-    const auto invitation = joining ? sync::parseInviteLink(link) : std::nullopt;
+    const auto invitation = joining ? kb_sync::parseInviteLink(link) : std::nullopt;
     if (joining && !invitation) {
         QMessageBox::warning(this, tr("Join shared vault"), tr("Invalid or insecure invite link."));
         return;
@@ -196,7 +196,7 @@ void MainWindow::connectVaultAccount(const QString &link) {
     std::optional<QUrl> origin;
     Http::AuthResult auth;
     while (login.exec() == QDialog::Accepted) {
-        origin = sync::sharingOrigin(QUrl(url->text().trimmed(), QUrl::StrictMode));
+        origin = kb_sync::sharingOrigin(QUrl(url->text().trimmed(), QUrl::StrictMode));
         const auto username = user->text().trimmed();
         auto secret = password->text();
         password->clear();
@@ -355,7 +355,7 @@ void MainWindow::connectVaultAccount(const QString &link) {
             vault = {created.vault_id, name, QStringLiteral("owner")};
         } else if (selection == QDialog::Accepted && list->currentRow() >= 0) {
             vault = accessible.vaults[list->currentRow()];
-            if (vault.id == m_server_vault_id && sync::sharingOrigin(m_server_url) == origin &&
+            if (vault.id == m_server_vault_id && kb_sync::sharingOrigin(m_server_url) == origin &&
                 (m_account_id.isEmpty() || m_account_id == auth.user_id) &&
                 (vault.role != u"viewer" || viewerVault() || m_change_queue.pendingCount() == 0)) {
                 folder = m_vault.rootPath();
@@ -368,7 +368,7 @@ void MainWindow::connectVaultAccount(const QString &link) {
     if (!configureSync(*origin, auth.token, vault.id, auth.user_id, vault.role, vault.name)) return;
     triggerSync();
     const auto saved = serverCall(this, [&] {
-        return sync::CredentialStore::store(origin->toString(), vault.id, auth.token, auth.user_id);
+        return kb_sync::CredentialStore::store(origin->toString(), vault.id, auth.token, auth.user_id);
     });
     if (!saved) statusBar()->showMessage(tr("Connected for this session. System credential storage is unavailable."), 8000);
 }
@@ -670,7 +670,7 @@ void MainWindow::showSharing() {
         const auto result = send("POST", "/invites", body);
         const auto entry = result.data.object();
         const auto link = entry.value("url").toString();
-        if (result.status != 201 || !sync::parseInviteLink(link)) {
+        if (result.status != 201 || !kb_sync::parseInviteLink(link)) {
             QMessageBox::warning(&dialog, tr("Create invitation"), failure(result));
             return;
         }

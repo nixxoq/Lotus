@@ -12,7 +12,7 @@
 #include <mutex>
 #include <set>
 
-namespace sync {
+namespace kb_sync {
 
 struct DeltaRecord {
     int64_t delta_id{0};
@@ -231,4 +231,4 @@ private:
     mutable std::mutex m_state_mutex;
 };
 
-} // namespace sync
+} // namespace kb_sync

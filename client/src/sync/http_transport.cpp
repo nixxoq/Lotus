@@ -15,7 +15,7 @@
 #include <algorithm>
 #include <limits>
 
-namespace sync {
+namespace kb_sync {
 namespace {
 const QString malformedResponse = QStringLiteral("Invalid server response");
 constexpr qsizetype directDeltaLimit = 5 * 1024 * 1024;
@@ -895,4 +895,4 @@ std::optional<QByteArray> HttpSyncTransport::fetchRevisionBody(const QString &to
     return body;
 }
 
-} // namespace sync
+} // namespace kb_sync

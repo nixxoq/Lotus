@@ -6,7 +6,7 @@
 #include <functional>
 #include <memory>
 
-namespace sync {
+namespace kb_sync {
 class HttpSyncTransport;
 
 struct AttachmentStatus {
@@ -34,7 +34,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> m;
 };
-} // namespace sync
+} // namespace kb_sync
 
-Q_DECLARE_METATYPE(sync::AttachmentStatus)
-Q_DECLARE_METATYPE(QList<sync::AttachmentStatus>)
+Q_DECLARE_METATYPE(kb_sync::AttachmentStatus)
+Q_DECLARE_METATYPE(QList<kb_sync::AttachmentStatus>)

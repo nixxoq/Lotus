@@ -3,7 +3,7 @@
 #include <QUrl>
 #include <optional>
 
-namespace sync {
+namespace kb_sync {
 
 struct InviteLink {
     QUrl origin;
@@ -13,4 +13,4 @@ struct InviteLink {
 std::optional<QUrl> sharingOrigin(const QUrl &url);
 std::optional<InviteLink> parseInviteLink(const QString &text);
 
-} // namespace sync
+} // namespace kb_sync

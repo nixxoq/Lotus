@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 extern "C" int link(const char *,const char *) noexcept;
 
-using namespace sync;
+using namespace kb_sync;
 namespace { std::function<bool(int)> failFsync; }
 extern "C" int __real_fsync(int fd);
 extern "C" int __wrap_fsync(int fd) {

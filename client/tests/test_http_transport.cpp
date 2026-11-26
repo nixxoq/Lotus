@@ -14,7 +14,7 @@
 
 #include <limits>
 
-using namespace sync;
+using namespace kb_sync;
 
 namespace {
 const QString documentId = QStringLiteral("2a2f4143-a450-47d4-81ea-85052cf01d21");

@@ -25,7 +25,7 @@
 extern "C" uid_t geteuid(void) noexcept;
 #include <cerrno>
 
-using namespace sync;
+using namespace kb_sync;
 
 namespace {
 std::function<void()> beforeNoteOpen;
@@ -1666,20 +1666,20 @@ void TestSyncSession::qtWhitespaceBaselineDoesNotRewriteUneditedFile() {
     QCOMPARE(file.write(original), original.size());
     file.close();
     core::Vault vault(dir.path());
-    sync::ChangeQueue queue;
+    kb_sync::ChangeQueue queue;
     QVERIFY(queue.open(dir.filePath(QStringLiteral(".kb/queue.sqlite"))));
     QString error;
-    QVERIFY2(sync::SyncSession::prepareLocalDocuments(queue, vault, QStringLiteral("offline"), {}, &error), qPrintable(error));
+    QVERIFY2(kb_sync::SyncSession::prepareLocalDocuments(queue, vault, QStringLiteral("offline"), {}, &error), qPrintable(error));
     const auto id = queue.getLocalDocumentId(QStringLiteral("note.md"));
     const auto snapshot = queue.getDocumentSnapshot(id);
-    auto replica = sync::SynchronizedDocument::create();
+    auto replica = kb_sync::SynchronizedDocument::create();
     replica.applyUpdate({snapshot.begin(), snapshot.end()});
     QCOMPARE(QString::fromStdString(replica.getText()), QStringLiteral("one two\nthree\nfour\n"));
     indexer::Database index;
     QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
     const auto metadata = queue.document(id);
     QVERIFY(metadata.has_value());
-    const auto result = sync::materializeCheckpoint(queue, vault, index, *metadata);
+    const auto result = kb_sync::materializeCheckpoint(queue, vault, index, *metadata);
     QVERIFY2(result.success, qPrintable(result.error));
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), original);

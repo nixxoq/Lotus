@@ -9,7 +9,7 @@
 #include <mutex>
 #include <utility>
 
-namespace sync {
+namespace kb_sync {
 
 class SyncWorkerTask : public QObject {
     Q_OBJECT
@@ -340,9 +340,9 @@ signals:
     void documentMetadataChanged(const QString &document_id, const QString &old_path,
                                  const QString &new_path, bool deleted);
     void attachmentProgress(const QString &path, quint64 offset, quint64 total_size);
-    void attachmentStatuses(const QList<sync::AttachmentStatus> &statuses, const QString &error);
+    void attachmentStatuses(const QList<kb_sync::AttachmentStatus> &statuses, const QString &error);
     void revisionHistoryChanged(const QString &local_id);
-    void revisionHistoryReady(const QString &local_id, const QList<sync::RevisionInfo> &versions, const QString &error);
+    void revisionHistoryReady(const QString &local_id, const QList<kb_sync::RevisionInfo> &versions, const QString &error);
     void revisionBodyReady(const QString &local_id, const QString &revision_id, const QByteArray &body, const QString &error);
 
 private:
@@ -520,8 +520,8 @@ SyncWorker::SyncWorker(const QString &db_path,
                        std::shared_ptr<ISyncTransport> transport,
                        QObject *parent)
     : QObject(parent), m_task(new SyncWorkerTask(db_path, transport)), m_transport(std::move(transport)) {
-    qRegisterMetaType<QList<sync::AttachmentStatus>>();
-    qRegisterMetaType<QList<sync::RevisionInfo>>();
+    qRegisterMetaType<QList<kb_sync::AttachmentStatus>>();
+    qRegisterMetaType<QList<kb_sync::RevisionInfo>>();
     m_task->moveToThread(&m_thread);
 
     connect(&m_thread, &QThread::started, m_task, &SyncWorkerTask::init);
@@ -661,6 +661,6 @@ void SyncWorker::requestRevisionBody(const QString &local_id, const RevisionInfo
     QMetaObject::invokeMethod(task, [task, local_id, revision] { task->requestRevisionBody(local_id, revision); });
 }
 
-} // namespace sync
+} // namespace kb_sync
 
 #include "sync_worker.moc"

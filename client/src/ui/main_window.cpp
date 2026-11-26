@@ -400,7 +400,7 @@ bool MainWindow::openVault(const QString &vault_path) {
     m_file_tree->show();
     setWindowTitle(QStringLiteral("Vault: %1 — Local-First Knowledge Base").arg(m_vault.name()));
 
-    const auto replayed = sync::recoverPendingFileWrites(m_vault);
+    const auto replayed = kb_sync::recoverPendingFileWrites(m_vault);
     if (!replayed.success) showProjectionError(replayed.error);
     else if (!replayed.preserved_path.isEmpty()) {
         m_warning_banner->setText(QStringLiteral("External file preserved at %1").arg(replayed.preserved_path));
@@ -408,7 +408,7 @@ bool MainWindow::openVault(const QString &vault_path) {
     }
     QString metadata_error;
     QSet<QString> blocked_moves;
-    const bool recovered_metadata = sync::SyncSession::recoverLocalMetadata(
+    const bool recovered_metadata = kb_sync::SyncSession::recoverLocalMetadata(
         m_change_queue, m_vault, &metadata_error, &blocked_moves);
     const auto recovery_error = metadata_error;
     if (!recovered_metadata && blocked_moves.isEmpty()) {
@@ -420,7 +420,7 @@ bool MainWindow::openVault(const QString &vault_path) {
     }
     QSet<QString> unresolved_moves;
     QStringList external_files;
-    if (!sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved_moves,
+    if (!kb_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved_moves,
                                                   &external_files, &metadata_error)) {
         showProjectionError(metadata_error);
         m_index_db.close();
@@ -442,7 +442,7 @@ bool MainWindow::openVault(const QString &vault_path) {
     }
     // Settle history intents against the recovered Markdown before projecting a newer replica.
     m_history_recovery_pending = !replayed.success ||
-        !sync::recoverRevisionIntents(m_change_queue, m_vault, &metadata_error);
+        !kb_sync::recoverRevisionIntents(m_change_queue, m_vault, &metadata_error);
     if (m_history_recovery_pending && replayed.success) showProjectionError(metadata_error);
     const auto documents = m_change_queue.documents();
     if (!m_change_queue.lastError().isEmpty()) showPersistenceError(m_change_queue.lastError());
@@ -716,7 +716,7 @@ void MainWindow::onActionAttachments() {
     entries->setObjectName(QStringLiteral("attachmentEntries"));
     entries->setHeaderLabels({QStringLiteral("Path"), QStringLiteral("State"), QStringLiteral("Bytes"), QStringLiteral("References"), QStringLiteral("Error")});
     layout->addWidget(entries);
-    const auto show = [entries, summary](const QList<sync::AttachmentStatus> &statuses, const QString &error) {
+    const auto show = [entries, summary](const QList<kb_sync::AttachmentStatus> &statuses, const QString &error) {
         QString selection;
         if (auto *current = entries->currentItem()) selection = current->text(0);
         entries->clear();
@@ -763,12 +763,12 @@ void MainWindow::onActionAttachments() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
     });
     if (m_sync_worker) {
-        connect(m_sync_worker.get(), &sync::SyncWorker::attachmentStatuses, dialog,
+        connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentStatuses, dialog,
             [this, dialog, generation, show](const auto &statuses, const QString &error) {
                 if (generation != m_session_generation) { dialog->reject(); return; }
                 show(statuses, error);
             });
-        connect(m_sync_worker.get(), &sync::SyncWorker::attachmentProgress, dialog,
+        connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentProgress, dialog,
             [entries](const QString &path, quint64 offset, quint64 size) {
                 auto items = entries->findItems(path, Qt::MatchExactly, 0);
                 auto *item = items.isEmpty() ? new QTreeWidgetItem(entries, {path}) : items.first();
@@ -909,10 +909,10 @@ bool MainWindow::attachEditorDocument() {
             if (!record || record->deleted || record->server_id.isEmpty()) return true;
             const auto stored = m_change_queue.getDocumentSnapshot(id);
             if (!m_change_queue.lastError().isEmpty()) return false;
-            auto replica = sync::SynchronizedDocument::createShared();
+            auto replica = kb_sync::SynchronizedDocument::createShared();
             replica->applyUpdate({stored.begin(), stored.end()});
             m_open_docs.insert(path, replica);
-            auto editorReplica = sync::SynchronizedDocument::createShared();
+            auto editorReplica = kb_sync::SynchronizedDocument::createShared();
             editorReplica->applyUpdate(replica->encodeUpdate());
             m_active_session->replica = std::move(editorReplica);
             m_active_session->id = id;
@@ -923,7 +923,7 @@ bool MainWindow::attachEditorDocument() {
         QSet<QString> unresolved;
         QStringList external;
         QString error;
-        if (!sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved, &external, &error))
+        if (!kb_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved, &external, &error))
             throw std::runtime_error(error.toStdString());
         if (!unresolved.isEmpty() && external.contains(relative))
             throw std::runtime_error("Choose File > Resolve External Change before registering this file as a new note");
@@ -943,13 +943,13 @@ bool MainWindow::attachEditorDocument() {
         auto shared = m_open_docs.value(path);
         if (!shared && m_sync_worker) shared = m_sync_worker->registeredDocument(id);
         if (!shared) {
-            shared = sync::SynchronizedDocument::createShared();
+            shared = kb_sync::SynchronizedDocument::createShared();
             if (!stored.isEmpty()) shared->applyUpdate(std::vector<uint8_t>(stored.begin(), stored.end()));
         } else if (!stored.isEmpty()) {
             shared->applyUpdate({stored.begin(), stored.end()});
         }
         m_open_docs.insert(path, shared);
-        auto editor_document = sync::SynchronizedDocument::createShared();
+        auto editor_document = kb_sync::SynchronizedDocument::createShared();
         editor_document->applyUpdate(shared->encodeUpdate());
         if (stored.isEmpty()) {
             (void)editor_document->replaceText(m_editor->toPlainText().toStdString());
@@ -1040,7 +1040,7 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
     m_account_id = account;
     m_server_role = role;
     m_server_vault_name = vaultName;
-    QMap<QString, sync::LocalDocument> settled_records;
+    QMap<QString, kb_sync::LocalDocument> settled_records;
     for (const auto &record : m_change_queue.documents()) settled_records.insert(record.local_id, record);
     if (!m_change_queue.lastError().isEmpty()) return fail(m_change_queue.lastError());
     for (const auto &prior : prior_records) {
@@ -1066,19 +1066,19 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
     QStringList rewritten_ids;
     switch (action) {
     case PathAction::Rename:
-        changed = sync::SyncSession::renameLocalDocument(m_change_queue, m_vault, id, destination, &failure,
+        changed = kb_sync::SyncSession::renameLocalDocument(m_change_queue, m_vault, id, destination, &failure,
             ownedEditorPaths(), &rewritten_ids);
         break;
     case PathAction::Associate:
         for (const auto &update : m_change_queue.pendingRenameLinkProjections(true)) rewritten_ids.append(update.document_id);
         if (!m_change_queue.lastError().isEmpty()) return fail(m_change_queue.lastError());
-        changed = sync::SyncSession::associateExternalMove(m_change_queue, m_vault, id, destination, &failure);
+        changed = kb_sync::SyncSession::associateExternalMove(m_change_queue, m_vault, id, destination, &failure);
         break;
     case PathAction::KeepBoth:
-        changed = sync::SyncSession::restoreMissingDocument(m_change_queue, m_vault, id, &failure);
+        changed = kb_sync::SyncSession::restoreMissingDocument(m_change_queue, m_vault, id, &failure);
         break;
     case PathAction::ConfirmDeletion:
-        changed = sync::SyncSession::confirmLocalDeletion(m_change_queue, m_vault, id, &failure);
+        changed = kb_sync::SyncSession::confirmLocalDeletion(m_change_queue, m_vault, id, &failure);
         break;
     }
     if (changed) {
@@ -1097,7 +1097,7 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
             if (!m_change_queue.lastError().isEmpty()) return fail(m_change_queue.lastError());
             const auto old_path = m_vault.absolutePath(before->relative_path);
             auto shared = m_open_docs.value(old_path);
-            if (!shared) shared = sync::SynchronizedDocument::createShared();
+            if (!shared) shared = kb_sync::SynchronizedDocument::createShared();
             if (!state.isEmpty()) shared->applyUpdate({state.begin(), state.end()});
             m_open_docs.insert(old_path, shared);
 
@@ -1109,7 +1109,7 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
                     m_editor->setReadOnly(true);
                     return fail(QStringLiteral("The move is recorded, but its file could not be reopened. Reopen the note to retry."));
                 }
-                m_active_session->replica = sync::SynchronizedDocument::createShared();
+                m_active_session->replica = kb_sync::SynchronizedDocument::createShared();
                 m_active_session->replica->applyUpdate(shared->encodeUpdate());
                 m_active_session->id = id;
                 m_active_session->pending = false;
@@ -1206,7 +1206,7 @@ void MainWindow::onActionResolveExternalMove() {
     QSet<QString> missing;
     QStringList candidates;
     QString scan_error;
-    if (!sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &missing, &candidates, &scan_error)) {
+    if (!kb_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &missing, &candidates, &scan_error)) {
         onSyncFailed(scan_error);
         return;
     }
@@ -1609,7 +1609,7 @@ void MainWindow::clearResolvedProjectionError() {
 
 bool MainWindow::recoverPendingPathChanges(QString *error) {
     if (!m_path_resolution_pending) return true;
-    if (!sync::SyncSession::recoverLocalMetadata(m_change_queue, m_vault, error)) return false;
+    if (!kb_sync::SyncSession::recoverLocalMetadata(m_change_queue, m_vault, error)) return false;
     m_path_resolution_pending = false;
     if (m_active_session->id.isEmpty()) return true;
     const auto record = m_change_queue.document(m_active_session->id);
@@ -1673,7 +1673,7 @@ bool MainWindow::persistEditorChanges() {
             }
             const auto delta = m_active_session->replica->encodeUpdate(shared->stateVector());
             const QByteArray bytes(reinterpret_cast<const char *>(delta.data()), delta.size());
-            sync::SyncEngine engine(m_change_queue, {});
+            kb_sync::SyncEngine engine(m_change_queue, {});
             QString error;
             const QString vault = m_server_vault_id.isEmpty() ? m_local_vault_id : m_server_vault_id;
             if (!engine.persistLocalUpdate(vault, m_active_session->id, *shared, bytes,
@@ -1977,7 +1977,7 @@ void MainWindow::loadSyncConfig() {
         onSyncFailed(tr("Access was removed. Sign in to connect again if access has been restored."));
         return;
     }
-    if (m_account_id.isEmpty() || !sync::sharingOrigin(url) || sharesPersonalStorage()) {
+    if (m_account_id.isEmpty() || !kb_sync::sharingOrigin(url) || sharesPersonalStorage()) {
         onSyncFailed(tr("Sign in once to reconnect this vault."));
         return;
     }
@@ -1985,11 +1985,11 @@ void MainWindow::loadSyncConfig() {
     const quint64 generation = m_session_generation;
     const QPointer<MainWindow> receiver(this);
     m_credentials_thread = QThread::create([receiver, generation, url, vault, account] {
-        const auto token = sync::CredentialStore::load(url.toString(), vault, account);
-        sync::HttpSyncTransport::VaultAccess vaultAccess;
+        const auto token = kb_sync::CredentialStore::load(url.toString(), vault, account);
+        kb_sync::HttpSyncTransport::VaultAccess vaultAccess;
         bool removed = false;
         if (!token.isEmpty() && !QThread::currentThread()->isInterruptionRequested()) {
-            sync::HttpSyncTransport http(url);
+            kb_sync::HttpSyncTransport http(url);
             const auto access = http.listVaults(token);
             for (const auto &item : access.vaults) if (item.id == vault) { vaultAccess = item; break; }
             removed = access.error.isEmpty() && vaultAccess.id.isEmpty();
@@ -2164,7 +2164,7 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
     if (!m_vault.isOpen() || token.isEmpty() || vault.isEmpty() ||
         (effective != u"owner" && effective != u"editor" && effective != u"viewer")) return false;
     if (!id.isEmpty()) {
-        const auto origin = sync::sharingOrigin(url);
+        const auto origin = kb_sync::sharingOrigin(url);
         QString error;
         if (!origin || !m_change_queue.bindRemoteVault(origin->toString(QUrl::FullyEncoded), vault, &error)) {
             onSyncFailed(error.isEmpty() ? tr("Cannot bind this local folder to the selected remote vault.") : error);
@@ -2191,13 +2191,13 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         return false;
     }
 
-    m_sync_transport = std::make_shared<sync::HttpSyncTransport>(url);
-    m_sync_worker = std::make_unique<sync::SyncWorker>(m_change_queue.databasePath(), m_sync_transport, this);
+    m_sync_transport = std::make_shared<kb_sync::HttpSyncTransport>(url);
+    m_sync_worker = std::make_unique<kb_sync::SyncWorker>(m_change_queue.databasePath(), m_sync_transport, this);
     m_sync_worker->setAuthToken(token);
     m_sync_worker->configureVault(m_vault.rootPath(), vault, viewerVault());
     m_sync_worker->requireLocalPreparation();
     const quint64 generation = m_session_generation;
-    connect(m_sync_worker.get(), &sync::SyncWorker::localPreparationRequested, this, [this, generation] {
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::localPreparationRequested, this, [this, generation] {
         if (m_session_generation != generation || !m_sync_worker) return;
         const bool prepared = persistAllEditors() && prepareLocalSync();
         QSet<QString> protected_ids, locally_edited_ids;
@@ -2207,37 +2207,37 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         }
         m_sync_worker->completeLocalPreparation(prepared, protected_ids, m_sync_error, locally_edited_ids);
     });
-    connect(m_sync_worker.get(), &sync::SyncWorker::attachmentProgress, this,
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentProgress, this,
         [this, generation](const QString &path, quint64 offset, quint64 size) {
             if (m_session_generation != generation) return;
             m_status_label->setText(QStringLiteral("Attachment %1: %2 / %3 bytes").arg(path).arg(offset).arg(size));
             for (auto &status : m_attachment_statuses) if (status.path == path) { status.offset = offset; status.total_size = size; }
             refreshAttachments();
         });
-    connect(m_sync_worker.get(), &sync::SyncWorker::attachmentStatuses, this,
-        [this, generation](const QList<sync::AttachmentStatus> &statuses, const QString &error) {
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentStatuses, this,
+        [this, generation](const QList<kb_sync::AttachmentStatus> &statuses, const QString &error) {
             if (m_session_generation != generation) return;
             m_attachment_statuses = statuses;
             refreshAttachments();
             if (!error.isEmpty()) onSyncFailed(error);
             updatePreview();
         });
-    connect(m_sync_worker.get(), &sync::SyncWorker::syncStarted, this, [this, generation] {
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::syncStarted, this, [this, generation] {
         if (m_session_generation == generation) onSyncStarted();
     });
-    connect(m_sync_worker.get(), &sync::SyncWorker::syncCompleted, this, [this, generation](int flushed, int pulled) {
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::syncCompleted, this, [this, generation](int flushed, int pulled) {
         if (m_session_generation == generation) onSyncCompleted(flushed, pulled);
     });
-    connect(m_sync_worker.get(), &sync::SyncWorker::membershipCheckNeeded, this, [this, generation] {
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::membershipCheckNeeded, this, [this, generation] {
         if (generation == m_session_generation) checkVaultMembership();
     });
-    connect(m_sync_worker.get(), &sync::SyncWorker::syncFailed, this, [this, generation](const QString &error) {
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::syncFailed, this, [this, generation](const QString &error) {
         if (m_session_generation == generation) onSyncFailed(error);
     });
-    connect(m_sync_worker.get(), &sync::SyncWorker::remoteDeltasApplied, this, [this, generation](const QString &id) {
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::remoteDeltasApplied, this, [this, generation](const QString &id) {
         if (m_session_generation == generation) onRemoteDeltasApplied(id);
     });
-    connect(m_sync_worker.get(), &sync::SyncWorker::documentMetadataChanged, this,
+    connect(m_sync_worker.get(), &kb_sync::SyncWorker::documentMetadataChanged, this,
             [this, generation](const QString &id, const QString &old_path, const QString &new_path, bool deleted) {
         if (m_session_generation == generation) onDocumentMetadataChanged(id, old_path, new_path, deleted);
     });
@@ -2246,22 +2246,22 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         if (!id.isEmpty()) m_sync_worker->registerDocument(id, entry.value());
     }
     m_sync_worker->start(5000);
-    m_live = std::make_unique<sync::LiveChannel>(url, vault, token);
-    connect(m_live.get(), &sync::LiveChannel::statusChanged, this, [this](const QString &status) {
+    m_live = std::make_unique<kb_sync::LiveChannel>(url, vault, token);
+    connect(m_live.get(), &kb_sync::LiveChannel::statusChanged, this, [this](const QString &status) {
         m_live_connection_status = status;
         refreshLiveStatus();
     });
-    connect(m_live.get(), &sync::LiveChannel::subscribed, this, [this](const QSet<QString> &documents) {
+    connect(m_live.get(), &kb_sync::LiveChannel::subscribed, this, [this](const QSet<QString> &documents) {
         QSet<QString> local;
         for (const auto &id : documents) if (m_live_documents.contains(id)) local.insert(m_live_documents.value(id));
         m_sync_worker->requestLiveSync(local, true);
         m_presence_heartbeat->start();
         queuePresence();
     });
-    connect(m_live.get(), &sync::LiveChannel::deltaCommitted, this, [this](const QString &id) {
+    connect(m_live.get(), &kb_sync::LiveChannel::deltaCommitted, this, [this](const QString &id) {
         if (m_live_documents.contains(id)) m_sync_worker->requestLiveSync({m_live_documents.value(id)});
     });
-    connect(m_live.get(), &sync::LiveChannel::peerPresence, this,
+    connect(m_live.get(), &kb_sync::LiveChannel::peerPresence, this,
         [this](const QString &document, const QString &participant, const QString &name,
                const QByteArray &anchor, const QByteArray &head) {
             const auto local = m_live_documents.value(document);
@@ -2272,7 +2272,7 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
                 std::chrono::duration_cast<std::chrono::milliseconds>(now).count() + 15000});
             refreshPeers(session);
         });
-    connect(m_live.get(), &sync::LiveChannel::peerLeft, this, [this](const QString &document, const QString &participant) {
+    connect(m_live.get(), &kb_sync::LiveChannel::peerLeft, this, [this](const QString &document, const QString &participant) {
         const auto local = m_live_documents.value(document);
         if (auto peers = m_peers.find(local); peers != m_peers.end()) {
             peers->remove(participant);
@@ -2280,11 +2280,11 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         }
         if (auto session = sessionForId(local)) refreshPeers(session);
     });
-    connect(m_live.get(), &sync::LiveChannel::disconnected, this, [this] {
+    connect(m_live.get(), &kb_sync::LiveChannel::disconnected, this, [this] {
         clearPresence();
         checkVaultMembership();
     });
-    connect(m_live.get(), &sync::LiveChannel::accessRevoked, this, [this, generation] {
+    connect(m_live.get(), &kb_sync::LiveChannel::accessRevoked, this, [this, generation] {
         if (generation == m_session_generation) handleAccessRemoved();
     }, Qt::QueuedConnection);
     refreshLiveDocuments();
@@ -2423,7 +2423,7 @@ bool MainWindow::prepareLocalSync() {
         return false;
     }
     QString error;
-    if (!sync::SyncSession::prepareLocalDocuments(m_change_queue, m_vault, m_local_vault_id, owned, &error)) {
+    if (!kb_sync::SyncSession::prepareLocalDocuments(m_change_queue, m_vault, m_local_vault_id, owned, &error)) {
         onSyncFailed(error);
         return false;
     }
@@ -2432,7 +2432,7 @@ bool MainWindow::prepareLocalSync() {
         onSyncFailed(m_change_queue.lastError());
         return false;
     }
-    QMap<QString, sync::LocalDocument> previous;
+    QMap<QString, kb_sync::LocalDocument> previous;
     for (const auto &record : before) previous.insert(record.local_id, record);
     for (const auto &record : after) {
         const auto prior = previous.value(record.local_id);
@@ -2448,7 +2448,7 @@ bool MainWindow::prepareLocalSync() {
             return false;
         }
         try {
-            if (!shared) shared = sync::SynchronizedDocument::createShared();
+            if (!shared) shared = kb_sync::SynchronizedDocument::createShared();
             shared->applyUpdate({bytes.begin(), bytes.end()});
             m_open_docs.insert(path, shared);
             if (m_sync_worker) m_sync_worker->registerDocument(record.local_id, shared);
@@ -2545,9 +2545,9 @@ bool MainWindow::saveRecoveredEditor() {
     return !m_active_session->failed;
 }
 
-bool MainWindow::materializeDocumentCheckpoint(const sync::LocalDocument &document) {
+bool MainWindow::materializeDocumentCheckpoint(const kb_sync::LocalDocument &document) {
     if (!finishHistoryRecovery()) return false;
-    const auto recovered = sync::materializeCheckpoint(m_change_queue, m_vault, m_index_db, document);
+    const auto recovered = kb_sync::materializeCheckpoint(m_change_queue, m_vault, m_index_db, document);
     if (!recovered.success) {
         m_failed_checkpoint_projections.insert(document.local_id);
         showProjectionError(recovered.error);
@@ -2601,7 +2601,7 @@ void MainWindow::onRemoteDeltasApplied(const QString &document_id) {
         auto shared = m_open_docs.value(path);
         if (!shared && m_sync_worker) shared = m_sync_worker->registeredDocument(document_id);
         if (!shared) {
-            shared = sync::SynchronizedDocument::createShared();
+            shared = kb_sync::SynchronizedDocument::createShared();
         }
         m_open_docs.insert(path, shared);
         shared->applyUpdate(std::vector<uint8_t>(bytes.begin(), bytes.end()));

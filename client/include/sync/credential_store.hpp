@@ -2,7 +2,7 @@
 
 #include <QString>
 
-namespace sync {
+namespace kb_sync {
 
 class CredentialStore {
 public:
@@ -12,4 +12,4 @@ public:
     static QString load(const QString &serverUrl, const QString &vaultId, const QString &accountId = {});
 };
 
-} // namespace sync
+} // namespace kb_sync
