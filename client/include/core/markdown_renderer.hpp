@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/geogebra_block.hpp"
 #include <QList>
 #include <QString>
 #include <QUrl>
@@ -47,6 +48,7 @@ struct MarkdownRenderMap {
     QList<MarkdownTableSpan> tables;
     QList<qsizetype> tableDropOffsets;
     QList<MarkdownSourceRange> embeddedPositions;
+    QList<GeoGebraSpec> geogebraBlocks;
     qsizetype revealedBegin{-1};
     qsizetype revealedEnd{-1};
 
