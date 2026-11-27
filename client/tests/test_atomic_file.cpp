@@ -22,6 +22,8 @@ std::function<void()> afterPublication;
 std::function<void()> afterArchiveRetained;
 std::function<void()> beforeArchiveVisible;
 bool unsupportedRename = false;
+int unsupportedRenameError = ENOSYS;
+bool unsupportedLink = false;
 bool failDirectorySync = false;
 bool failClose = false;
 bool zeroWrite = false;
@@ -54,7 +56,7 @@ extern "C" int __real_renameat2(int, const char *, int, const char *, unsigned);
 extern "C" int __wrap_renameat2(int from, const char *source, int to, const char *destination, unsigned flags) {
     if (beforePublication) { auto callback = std::move(beforePublication); beforePublication = {}; callback(); }
     if (crashPublication == 1) std::_Exit(71);
-    if (unsupportedRename) { errno = ENOSYS; return -1; }
+    if (unsupportedRename) { errno = unsupportedRenameError; return -1; }
     if (failArchiveRename && QByteArray(source) == ".retained") { failArchiveRename = false; errno = ENOSPC; return -1; }
     if (QByteArray(source).endsWith(".md") && beforeArchiveVisible) {
         auto callback = std::move(beforeArchiveVisible); beforeArchiveVisible = {}; callback();
@@ -69,6 +71,14 @@ extern "C" int __wrap_renameat2(int from, const char *source, int to, const char
          || (archiveCrashPhase == 3 && QByteArray(source).endsWith(".md")))) std::_Exit(80 + archiveCrashPhase);
     if (result == 0 && afterPublication) { auto callback = std::move(afterPublication); afterPublication = {}; callback(); }
     if (result == 0 && crashPublication == 2) std::_Exit(72);
+    return result;
+}
+extern "C" int __real_linkat(int, const char *, int, const char *, int);
+extern "C" int __wrap_linkat(int from, const char *source, int to, const char *destination, int flags) {
+    if (unsupportedLink) { errno = EOPNOTSUPP; return -1; }
+    const int result = __real_linkat(from, source, to, destination, flags);
+    if (result == 0 && unsupportedRename && afterPublication) { auto callback = std::move(afterPublication); afterPublication = {}; callback(); }
+    if (result == 0 && unsupportedRename && crashPublication == 2) std::_Exit(72);
     return result;
 }
 extern "C" int __real_fsync(int);
@@ -104,6 +114,116 @@ extern "C" ssize_t __wrap_write(int fd, const void *data, size_t size) {
 class TestAtomicFile : public QObject {
     Q_OBJECT
 private slots:
+    void publicationOnSelectedFilesystem() {
+        QTemporaryDir root(QDir(qEnvironmentVariable("KB_TEST_FILESYSTEM_ROOT", QDir::tempPath())).filePath("kb-publish-XXXXXX"));
+        QVERIFY(root.isValid());
+        const auto target = root.filePath("assets/image.png"), recovery = root.filePath("recovery");
+        const auto saved = core::AtomicFile::writeAtomicPreserving(target, "image bytes", recovery, {}, false);
+        QVERIFY2(saved.success, qPrintable(saved.error_message));
+        QCOMPARE(readFile(target), QByteArray("image bytes"));
+        QVERIFY(!core::AtomicFile::writeAtomicPreserving(target, "replacement", recovery, {}, false).success);
+        QCOMPARE(readFile(target), QByteArray("image bytes"));
+        const auto recovered = core::AtomicFile::recoverPendingWrites(root.path(), recovery);
+        QVERIFY2(recovered.success, qPrintable(recovered.error_message));
+    }
+    void fallbackPublicationSurvivesCrash_data() {
+        QTest::addColumn<int>("phase");
+        QTest::newRow("before-link") << 1;
+        QTest::newRow("after-link") << 2;
+    }
+    void fallbackPublicationSurvivesCrash() {
+        QFETCH(int, phase);
+        QTemporaryDir root;
+        QProcess child;
+        child.start(QCoreApplication::applicationFilePath(), {"--crash-link", root.path(), QString::number(phase)});
+        QVERIFY(child.waitForFinished(10000));
+        QCOMPARE(child.exitCode(), phase == 1 ? 71 : 72);
+        const auto target = root.filePath("image.png"), recovery = root.filePath("recovery");
+        if (phase == 2) { QCOMPARE(readFile(target), QByteArray("candidate")); QVERIFY(QFile::remove(target)); }
+        else QVERIFY(!QFileInfo::exists(target));
+        QVERIFY(writeFile(target, "external after crash"));
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        const auto recovered = core::AtomicFile::recoverPendingWrites(root.path(), recovery);
+        QVERIFY2(recovered.success, qPrintable(recovered.error_message));
+        QCOMPARE(readFile(target), QByteArray("external after crash"));
+        const auto retained = retainedFiles(recovery + "/.retained");
+        QCOMPARE(retained.size(), 1);
+        QCOMPARE(readFile(retained.first()), QByteArray("candidate"));
+        QVERIFY(QDir(recovery + "/.pending").entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    }
+    void newFilePublicationWithoutRenameFlags_data() {
+        QTest::addColumn<int>("failure");
+        QTest::newRow("fuse-einval") << EINVAL;
+        QTest::newRow("unsupported") << EOPNOTSUPP;
+        QTest::newRow("no-syscall") << ENOSYS;
+    }
+    void newFilePublicationWithoutRenameFlags() {
+        QFETCH(int, failure);
+        QTemporaryDir root;
+        const auto recovery = root.filePath("recovery");
+        const auto target = root.filePath("assets/image.png");
+        unsupportedRename = true;
+        unsupportedRenameError = failure;
+        const auto saved = core::AtomicFile::writeAtomicPreserving(target, "image bytes", recovery, {}, false);
+        QVERIFY2(saved.success, qPrintable(saved.error_message));
+        QCOMPARE(readFile(target), QByteArray("image bytes"));
+        QVERIFY(!core::AtomicFile::writeAtomicPreserving(target, "other bytes", recovery, {}, false).success);
+        QCOMPARE(readFile(target), QByteArray("image bytes"));
+        QVERIFY2(core::AtomicFile::recoverPendingWrites(root.path(), recovery).success, "Recovery must work without rename flags");
+        const auto source = root.filePath("source.png"), imported = root.filePath("assets/imported.png");
+        QVERIFY(writeFile(source, "imported bytes"));
+        const auto result = core::AtomicFile::importFile(source, imported, root.path(), recovery);
+        QVERIFY2(result.success, qPrintable(result.error_message));
+        QCOMPARE(readFile(imported), QByteArray("imported bytes"));
+        QCOMPARE(readFile(source), QByteArray("imported bytes"));
+    }
+    void fallbackPublicationKeepsRacingFile() {
+        QTemporaryDir root;
+        const auto target = root.filePath("image.png"), recovery = root.filePath("recovery");
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        beforePublication = [&] { QVERIFY(writeFile(target, "racing file")); };
+        const auto saved = core::AtomicFile::writeAtomicPreserving(target, "candidate", recovery, {}, false);
+        QVERIFY(!saved.success);
+        QCOMPARE(readFile(target), QByteArray("racing file"));
+        QVERIFY(core::AtomicFile::recoverPendingWrites(root.path(), recovery).success);
+        const auto retained = retainedFiles(recovery + "/.retained");
+        QCOMPARE(retained.size(), 1);
+        QCOMPARE(readFile(retained.first()), QByteArray("candidate"));
+    }
+    void fallbackPublicationKeepsBytesAfterSyncFailure() {
+        QTemporaryDir root;
+        const auto target = root.filePath("image.png"), recovery = root.filePath("recovery");
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        afterPublication = [&] { failDirectorySync = true; };
+        const auto saved = core::AtomicFile::writeAtomicPreserving(target, "candidate", recovery, {}, false);
+        QVERIFY(!saved.success);
+        QCOMPARE(readFile(target), QByteArray("candidate"));
+        QVERIFY(core::AtomicFile::recoverPendingWrites(root.path(), recovery).success);
+        QCOMPARE(readFile(target), QByteArray("candidate"));
+        QCOMPARE(retainedFiles(recovery + "/.retained").size(), 1);
+    }
+    void fallbackRetentionDoesNotReplaceAnotherTransaction() {
+        QTemporaryDir root;
+        const auto target = root.filePath("image.png"), recovery = root.filePath("recovery");
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        QString occupied;
+        afterPublication = [&] {
+            const auto names = QDir(recovery + "/.pending").entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            QCOMPARE(names.size(), 1);
+            occupied = recovery + "/.retained/" + names.first();
+            QVERIFY(QDir().mkpath(occupied));
+            QVERIFY(writeFile(occupied + "/data", "previous transaction"));
+        };
+        const auto saved = core::AtomicFile::writeAtomicPreserving(target, "candidate", recovery, {}, false);
+        QVERIFY(!saved.success);
+        QCOMPARE(readFile(target), QByteArray("candidate"));
+        QCOMPARE(readFile(occupied + "/data"), QByteArray("previous transaction"));
+        QCOMPARE(retainedFiles(recovery + "/.pending").size(), 1);
+    }
     void attachmentImportStreamsAndNeverOverwrites() {
         QTemporaryDir root, outside;
         const auto source = outside.filePath("source.bin"), destination = root.filePath("assets/import.bin");
@@ -128,8 +248,10 @@ private slots:
         const auto original = QByteArray::fromHex("62696e61727900ff64617461");
         QVERIFY(writeFile(source, original));
         unsupportedRename = true;
+        unsupportedLink = true;
         const auto imported = core::AtomicFile::importFile(source, destination, root.path(), recovery);
         unsupportedRename = false;
+        unsupportedLink = false;
         QVERIFY(!imported.success);
         QVERIFY(!imported.preserved_path.isEmpty());
         QCOMPARE(readFile(imported.preserved_path), original);
@@ -156,7 +278,7 @@ private slots:
         QVERIFY(!vault.readFile("linked.bin", &bytes, &error, 100));
         QVERIFY(bytes.isEmpty());
     }
-    void cleanup() { beforePublication = {}; afterPublication = {}; afterArchiveRetained = {}; beforeArchiveVisible = {}; unsupportedRename = false; failDirectorySync = false; failClose = false; zeroWrite = false; noSpaceWrite = false; failArchiveRename = false; archiveCrashPhase = 0; archiveCrashRecovery.clear(); }
+    void cleanup() { beforePublication = {}; afterPublication = {}; afterArchiveRetained = {}; beforeArchiveVisible = {}; unsupportedRename = false; unsupportedRenameError = ENOSYS; unsupportedLink = false; failDirectorySync = false; failClose = false; zeroWrite = false; noSpaceWrite = false; failArchiveRename = false; archiveCrashPhase = 0; archiveCrashRecovery.clear(); }
     void archivePreservesLateDescriptorAndMappedWrites() {
         QTemporaryDir root, outside;
         const auto note = root.filePath("note.md"), recovery = root.filePath("recovery");
@@ -941,6 +1063,13 @@ private slots:
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (app.arguments().size() == 4 && app.arguments().at(1) == "--crash-link") {
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        crashPublication = app.arguments().at(3).toInt();
+        const auto root = app.arguments().at(2);
+        return core::AtomicFile::writeAtomicPreserving(root + "/image.png", "candidate", root + "/recovery", {}, false).success ? 90 : 91;
+    }
     if (app.arguments().size() == 5 && app.arguments().at(1) == "--crash-archive") {
         const QString root = app.arguments().at(2), bundle = app.arguments().at(3);
         const auto review = core::AtomicFile::reviewArchive(root, root + "/recovery", bundle);
