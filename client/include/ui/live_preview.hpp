@@ -4,6 +4,7 @@
 #include "ui/vault_preview.hpp"
 #include <QElapsedTimer>
 #include <QPair>
+#include <QPixmap>
 #include <optional>
 
 class QMimeData;
@@ -29,8 +30,13 @@ public:
     int renderedPosition(int source_position) const;
     qsizetype sourcePositionForRendered(int position) const;
     void cancelTableDrag();
+    void copySelectedImage();
+    [[nodiscard]] int imageResizeFlushCount() const { return m_resizeFlushCount; }
+    [[nodiscard]] int imageResizePaintCount() const;
 
 signals:
+    void imageCopyRequested(QMimeData *data, const QUrl &url, const QSize &size);
+    void imageInputRequested(const QMimeData *data, int begin, int end);
     void sourceSelectionChanged();
     void projectionChanged();
     void saveRequested();
@@ -42,10 +48,15 @@ signals:
 protected:
     bool event(QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
     void inputMethodEvent(QInputMethodEvent *event) override;
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     void insertFromMimeData(const QMimeData *data) override;
     bool canInsertFromMimeData(const QMimeData *data) const override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
@@ -58,6 +69,35 @@ protected:
 
 private:
     std::optional<QPair<qsizetype, qsizetype>> formulaRangeAtViewportPos(const QPoint &pos) const;
+    void setupImageTools();
+    void refreshImageTools();
+    void updateImageSelection();
+    void cancelImageResize();
+    void updateImageResizePreview(const QPointF &globalPos, bool proportional);
+    void scheduleImageResizePaint();
+    void flushImageResizePaint();
+    int imageResizeFrameIntervalMs() const;
+    bool filterImageHandle(QObject *watched, QEvent *event);
+    QRectF imageRect(int image) const;
+    int imageAt(int documentPosition) const;
+    int m_selectedImage{-1};
+    QWidget *m_imageFrame{};
+    QWidget *m_imageCover{};
+    QList<QWidget *> m_imageHandles;
+    QTimer *m_resizePaintTimer{};
+    QElapsedTimer m_resizeFrameTimer;
+    bool m_resizePaintPending{false};
+    int m_resizeFlushCount{0};
+    struct ImageResize {
+        int index, handle, revision;
+        QPointF start, lastPointer;
+        QRectF initial, preview;
+        qreal maxWidth{0.0}, maxHeight{16384.0};
+        bool proportional{false};
+        int cursorWidth{};
+        QPixmap pixmap;
+    };
+    std::optional<ImageResize> m_imageResize;
     bool selectionTouchesEmbed(int anchor, int position) const;
     bool replaceSelection(QString replacement, int direction = 0);
     bool moveCell(bool backward);
@@ -83,6 +123,7 @@ private:
     QTextCursor m_selection;
     core::MarkdownRenderMap m_map;
     QString m_markdown;
+    QUrl m_projectionBase;
     int m_projectedRevision{-1};
     qsizetype m_revealed{-2};
     bool m_refreshing{false};
