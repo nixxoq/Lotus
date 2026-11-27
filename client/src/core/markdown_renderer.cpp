@@ -100,12 +100,69 @@ bool escapable(QChar ch) {
 }
 
 bool imageLink(const indexer::MarkdownInlineLink &link) {
-    if (!link.is_embed) return false;
+    if (!link.is_embed || isGeoGebraExtension(link.target)) return false;
     if (isGeoGebraExtension(link.target)) return false;
     if (!link.is_wikilink) return true;
     const auto extension = link.target.section(u'.', -1).toLower();
     return extension == u"png" || extension == u"jpg" || extension == u"jpeg" ||
         extension == u"gif" || extension == u"svg" || extension == u"webp";
+}
+
+struct ImageLabel {
+    QString alt;
+    QSize size;
+    SourceRange dimensions;
+    bool addSizeSeparator;
+};
+
+ImageLabel parseImageLabel(const QString &source, const indexer::MarkdownInlineLink &link) {
+    SourceRange label{link.label_position, link.label_position + link.label_length};
+    bool wikiAlias = false;
+    if (link.is_wikilink) {
+        const auto end = link.position + link.length - 2;
+        label = {end, end};
+        for (auto i = link.position + 3; i < end; ++i) {
+            if (source[i] != u'|' || escaped(source, i)) continue;
+            label = trimmed(source, {i + 1, end});
+            wikiAlias = true;
+            break;
+        }
+    }
+
+    auto separator = label.end;
+    for (auto i = label.end; i > label.begin; --i) {
+        if (source[i - 1] != u'|' || escaped(source, i - 1)) continue;
+        separator = i - 1;
+        break;
+    }
+    const bool hasSeparator = separator < label.end;
+    const auto candidate = trimmed(source, {hasSeparator ? separator + 1 : label.begin, label.end});
+    auto altEnd = label.end;
+    auto dimensions = SourceRange{label.end, label.end};
+    QSize size;
+    bool addSizeSeparator = !wikiAlias || label.begin != label.end;
+    if (hasSeparator || wikiAlias) {
+        static const QRegularExpression pattern(QStringLiteral(R"(\A([0-9]+)(?:[xX]([0-9]+))?\z)"));
+        const auto match = pattern.matchView(QStringView(source).mid(candidate.begin, candidate.end - candidate.begin));
+        if (match.hasMatch()) {
+            const auto width = match.capturedView(1).toInt();
+            const auto height = match.capturedView(2).toInt();
+            if (width > 0 && (match.capturedView(2).isEmpty() || height > 0)) {
+                size = QSize(width, height);
+                dimensions = candidate;
+                altEnd = hasSeparator ? separator : label.begin;
+                addSizeSeparator = false;
+            }
+        }
+    }
+
+    QString alt;
+    for (auto i = label.begin; i < altEnd; ++i) {
+        if (source[i] == u'\\' && i + 1 < altEnd && escapable(source[i + 1])) ++i;
+        alt += source[i];
+    }
+    if (link.is_wikilink && alt.isEmpty()) alt = link.target;
+    return {alt, size, dimensions, addSizeSeparator};
 }
 
 std::optional<SourceRange> embedSection(const QString &text, const QString &anchor) {
@@ -426,6 +483,16 @@ private:
             }
 
             auto &block = nextBlock(cursor, text.begin == text.end ? 0 : 2, 0);
+            const auto image = links.constFind(text.begin);
+            if (image != links.cend() && imageLink(*image) && text.begin + image->length == text.end) {
+                auto format = block.blockFormat();
+                format.setAlignment(Qt::AlignHCenter);
+                block.setBlockFormat(format);
+                if (line.begin < text.begin) append(block, {}, {line.begin, text.begin}, {});
+                inlineText(block, text, {});
+                if (text.end < line.end) append(block, {}, {text.end, line.end}, {});
+                continue;
+            }
             inlineText(block, line, {});
         }
         if (root && fenceLength == 0) map.tableDropOffsets.append(source.size());
@@ -808,10 +875,12 @@ private:
                     for (auto block = embedded.begin(); block.isValid(); block = block.next()) {
                         for (auto it = block.begin(); !it.atEnd(); ++it) {
                             const auto chars = it.fragment().charFormat();
-                            if (!chars.isImageFormat() || !chars.toImageFormat().name().startsWith(u"kb-math:")) continue;
+                            if (!chars.isImageFormat()) continue;
                             const QUrl resource(chars.toImageFormat().name());
-                            document.addResource(QTextDocument::ImageResource, resource,
-                                                 embedded.resource(QTextDocument::ImageResource, resource));
+                            if (resource.scheme() == u"kb-math" || resource.scheme() == u"kb-image") {
+                                document.addResource(QTextDocument::ImageResource, resource,
+                                                     embedded.resource(QTextDocument::ImageResource, resource));
+                            }
                         }
                     }
                     cursor.insertBlock();
@@ -878,6 +947,50 @@ private:
         append(cursor, source.mid(range.begin, range.end - range.begin), range, format);
     }
 
+    void insertImage(QTextCursor &cursor, const indexer::MarkdownInlineLink &link, const QUrl &url) {
+        const auto label = parseImageLabel(source, link);
+        const auto resource = options.imageResource ? options.imageResource(url) : QImage{};
+        auto paintUrl = url;
+        if (options.imageResource) {
+            // Keep Qt's local-file fallback out of the painting path, including inside embeds.
+            paintUrl = QUrl(QStringLiteral("kb-image-unavailable:/"));
+            if (!resource.isNull()) {
+                const auto key = QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex();
+                paintUrl = QUrl::fromEncoded(QByteArrayLiteral("kb-image:/") + key);
+                document.addResource(QTextDocument::ImageResource, paintUrl, resource);
+                document.addResource(QTextDocument::ImageResource, url, resource);
+            }
+        }
+        auto size = resource.deviceIndependentSize();
+        if (label.size.width() > 0) {
+            size.setHeight(label.size.height() > 0 ? label.size.height()
+                : size.isEmpty() ? 0 : label.size.width() * size.height() / size.width());
+            size.setWidth(label.size.width());
+        }
+        const qreal limit = options.imageMaxWidth > 0
+            ? qMax(qreal(1), options.imageMaxWidth - cursor.blockFormat().leftMargin()) : 0;
+        if (!size.isEmpty()) {
+            if (limit > 0 && size.width() > limit)
+                size *= limit / size.width();
+            constexpr qreal maxHeight = 32767;
+            if (size.height() > maxHeight) size *= maxHeight / size.height();
+        } else if (limit > 0 && size.width() > limit) {
+            size.setWidth(limit);
+        }
+
+        QTextImageFormat image;
+        image.setName(paintUrl.toString(QUrl::FullyEncoded));
+        image.setProperty(QTextFormat::ImageAltText, label.alt);
+        if (size.width() > 0) image.setWidth(size.width());
+        if (size.height() > 0) image.setHeight(size.height());
+        const auto pos = cursor.position();
+        cursor.insertImage(image);
+        map.spans.append({link.position, link.position + link.length, pos, cursor.position()});
+        map.images.append({link.position, link.position + link.length, pos, url, size, limit, !resource.isNull(),
+                           label.dimensions.begin, label.dimensions.end - label.dimensions.begin,
+                           label.addSizeSeparator});
+    }
+
     void inlineText(QTextCursor &cursor, SourceRange range, const QTextCharFormat &format,
                     bool cell = false, int depth = 0) {
         if (depth >= 8 || range.begin == range.end) {
@@ -904,10 +1017,11 @@ private:
                 const auto next = i + link->length;
                 const auto labelBegin = link->label_position;
                 const auto labelEnd = labelBegin + link->label_length;
-                const bool active = link->is_embed || link->label_length == 0
-                    ? reveals({i, next}) : revealsDelimiters({i, labelBegin}, {labelEnd, next});
                 const auto url = projectionLink(*link);
-                if (active) {
+                if (imageLink(*link)) {
+                    insertImage(cursor, *link, url);
+                } else if (link->is_embed || link->label_length == 0
+                        ? reveals({i, next}) : revealsDelimiters({i, labelBegin}, {labelEnd, next})) {
                     append(cursor, {i, next}, format);
                 } else if (link->is_embed && isGeoGebraExtension(link->target)) {
                     if (ancestors.size() > 1) {
@@ -935,15 +1049,8 @@ private:
                         insertGeoGebraSpacer(cursor, {i, next}, std::move(spec), false);
                         if (next < range.end) nextBlock(cursor, 2, 0);
                     }
-                } else if (link->is_wikilink && link->is_embed && !imageLink(*link) && options.resolve && options.load) {
+                } else if (link->is_wikilink && link->is_embed && options.resolve && options.load) {
                     insertEmbed(cursor, *link, format);
-                } else if (imageLink(*link)) {
-                    QTextImageFormat image;
-                    image.setName(url.toString(QUrl::FullyEncoded));
-                    image.setProperty(QTextFormat::ImageAltText, source.mid(link->label_position, link->label_length));
-                    const auto pos = cursor.position();
-                    cursor.insertImage(image);
-                    map.spans.append({i, i + link->length, pos, cursor.position()});
                 } else {
                     auto anchor = format;
                     anchor.setAnchor(true);
@@ -1138,7 +1245,7 @@ private:
                 continue;
             }
             const auto link = links.constFind(i);
-            if (link != links.cend() && link->is_wikilink && i + link->length <= line.end) {
+            if (link != links.cend() && (link->is_wikilink || imageLink(*link)) && i + link->length <= line.end) {
                 i += link->length - 1;
                 continue;
             }
