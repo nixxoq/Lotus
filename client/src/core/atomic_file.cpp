@@ -46,6 +46,17 @@ bool nativeError(QString *error, const QString &operation) {
     return false;
 }
 
+bool unsupportedRenameFlags() {
+    return errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS;
+}
+
+int publishStagedFile(int transaction, int directory, const QByteArray &name) {
+    if (::renameat2(transaction, "data", directory, name.constData(), RENAME_NOREPLACE) == 0) return 0;
+    if (!unsupportedRenameFlags()) return -1;
+    // linkat refuses even a racing destination. Keep the staged inode in the recovery journal.
+    return ::linkat(transaction, "data", directory, name.constData(), 0);
+}
+
 bool closeChecked(Descriptor &descriptor, QString *error) {
     if (descriptor.value < 0) return true;
     const int fd = descriptor.value;
@@ -287,7 +298,16 @@ bool finishPending(RecoveryDirectories &dirs, const QByteArray &name, int transa
     if (!syncChecked(transaction, error)) return false;
     // Retention is intentional. Uncooperative writers may still hold the old inode open.
     if (::renameat2(dirs.pending.value, name.constData(), dirs.retained.value, name.constData(), RENAME_NOREPLACE) != 0) {
-        return nativeError(error, QStringLiteral("retain completed write failed"));
+        if (!unsupportedRenameFlags()) return nativeError(error, QStringLiteral("retain completed write failed"));
+        struct stat occupied{};
+        if (::fstatat(dirs.retained.value, name.constData(), &occupied, AT_SYMLINK_NOFOLLOW) == 0) {
+            *error = QStringLiteral("Retained transaction already exists; pending write left unchanged"); return false;
+        }
+        if (errno != ENOENT) return nativeError(error, QStringLiteral("inspect retained transaction failed"));
+        // Only private journal directories use this fallback, under the exclusive recovery lock.
+        // renameat cannot replace a nonempty directory containing an existing retained transaction.
+        if (::renameat(dirs.pending.value, name.constData(), dirs.retained.value, name.constData()) != 0)
+            return nativeError(error, QStringLiteral("retain completed write failed"));
     }
     return syncRecovery(dirs, error);
 }
@@ -827,8 +847,10 @@ SaveResult AtomicFile::writeAtomicPreserving(const QString &dest_path, const QBy
     bool published = false;
     bool exchange = exists;
     for (int attempt = 0; attempt < 4; ++attempt) {
-        if (::renameat2(transaction.value, "data", parent.directory.value, parent.name.constData(),
-                        exchange ? RENAME_EXCHANGE : RENAME_NOREPLACE) == 0) { published = true; break; }
+        const int publication = exchange
+            ? ::renameat2(transaction.value, "data", parent.directory.value, parent.name.constData(), RENAME_EXCHANGE)
+            : publishStagedFile(transaction.value, parent.directory.value, parent.name);
+        if (publication == 0) { published = true; break; }
         if (exchange && errno == ENOENT) { exchange = false; continue; }
         if (!exchange && errno == EEXIST && overwrite_existing) { exchange = true; continue; }
         nativeError(&result.error_message, QStringLiteral("safe publication failed")); return result;
@@ -932,7 +954,7 @@ SaveResult AtomicFile::importFile(const QString &source_path, const QString &des
         {"expected_hash", QStringLiteral("")}, {"replacement_hash", QString::fromLatin1(hash.result().toHex())}};
     auto intent = createFile(transaction.value, "manifest.json", QJsonDocument(record).toJson(QJsonDocument::Compact), 0600, &result.error_message);
     if (intent.value < 0 || !closeChecked(intent, &result.error_message) || !syncChecked(transaction.value, &result.error_message)) return result;
-    if (::renameat2(transaction.value, "data", target.directory.value, target.name.constData(), RENAME_NOREPLACE) != 0) {
+    if (publishStagedFile(transaction.value, target.directory.value, target.name) != 0) {
         nativeError(&result.error_message, QStringLiteral("publish imported attachment failed")); return result;
     }
     result.preserved_path = destination;
