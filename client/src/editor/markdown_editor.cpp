@@ -1,3 +1,6 @@
+#include "ui/image_mime.hpp"
+#include <QDropEvent>
+#include <QMimeData>
 #include "ui/editor_context_menu.hpp"
 #include <QPointer>
 #include <QTimer>
@@ -331,18 +334,35 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *event) {
     event->accept();
 }
 
-void MarkdownEditor::insertFromMimeData(const QMimeData *source) {
-    if (!isReadOnly() && source && source->hasText()) {
+bool MarkdownEditor::canInsertFromMimeData(const QMimeData *data) const {
+    return !isReadOnly() && (ui::hasImageInput(data) || QPlainTextEdit::canInsertFromMimeData(data));
+}
+void MarkdownEditor::insertFromMimeData(const QMimeData *data) {
+    if (isReadOnly()) return;
+    if (ui::hasImageInput(data)) {
+        const auto cursor = textCursor();
+        emit imageInputRequested(data, cursor.selectionStart(), cursor.selectionEnd());
+    } else {
+    if (!isReadOnly() && data && data->hasText()) {
         const QTextCursor cursor = textCursor();
         if (const auto wrapped = core::tryWrapPastedFormula(
-                source->text(), toPlainText(), cursor.selectionStart(), cursor.selectionEnd())) {
+                data->text(), toPlainText(), cursor.selectionStart(), cursor.selectionEnd())) {
             QTextCursor editCursor = textCursor();
             editCursor.insertText(*wrapped);
             setTextCursor(editCursor);
             return;
         }
     }
-    QPlainTextEdit::insertFromMimeData(source);
+    QPlainTextEdit::insertFromMimeData(data);
+    }
+}
+void MarkdownEditor::dropEvent(QDropEvent *event) {
+    if (isReadOnly()) { event->ignore(); return; }
+    if (ui::hasImageInput(event->mimeData())) {
+        const auto position = cursorForPosition(event->position().toPoint()).position();
+        emit imageInputRequested(event->mimeData(), position, position);
+        event->acceptProposedAction();
+    } else QPlainTextEdit::dropEvent(event);
 }
 
 void MarkdownEditor::contextMenuEvent(QContextMenuEvent *event) {

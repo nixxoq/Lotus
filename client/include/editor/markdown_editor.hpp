@@ -49,6 +49,7 @@ public slots:
     void redo();
 
 signals:
+    void imageInputRequested(const QMimeData *data, int begin, int end);
     void insertLinkRequested(int revision, qsizetype begin, qsizetype end, bool external);
     void markdownEditRequested(int revision, const core::TableEdit &edit);
     void fileOpened(const QString &file_path);
@@ -61,7 +62,9 @@ signals:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
-    void insertFromMimeData(const QMimeData *source) override;
+    void insertFromMimeData(const QMimeData *data) override;
+    bool canInsertFromMimeData(const QMimeData *data) const override;
+    void dropEvent(QDropEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private slots:

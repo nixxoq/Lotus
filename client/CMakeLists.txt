@@ -100,6 +100,9 @@ add_library(client_core STATIC
     src/ui/main_window_link_completion.cpp
     src/ui/main_window_history.cpp
     src/ui/main_window_organization.cpp
+    src/ui/main_window_images.cpp
+    src/ui/image_mime.cpp
+    src/ui/live_preview_images.cpp
     include/ui/vault_search.hpp
     src/ui/vault_search.cpp
     include/ui/main_window.hpp
