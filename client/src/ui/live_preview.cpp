@@ -1,3 +1,6 @@
+#include "ui/image_mime.hpp"
+#include <QDropEvent>
+#include <QDragEnterEvent>
 #include "ui/editor_context_menu.hpp"
 #include "ui/workspace_theme.hpp"
 #include "core/geogebra_block.hpp"
@@ -27,8 +30,8 @@ LivePreview::LivePreview(QPlainTextEdit *source, QWidget *parent)
     setObjectName(QStringLiteral("workspaceLivePreview"));
     setOpenLinks(false);
     setOpenExternalLinks(false);
-    setAcceptDrops(false);
-    viewport()->setAcceptDrops(false);
+    setAcceptDrops(true);
+    viewport()->setAcceptDrops(true);
     setUndoRedoEnabled(false);
     setGeoGebraLivePreviewMode(true);
     m_preedit->setTextFormat(Qt::PlainText);
@@ -44,6 +47,7 @@ LivePreview::LivePreview(QPlainTextEdit *source, QWidget *parent)
         if (selectionTouchesEmbed(cursor.anchor(), cursor.position())) return;
         m_selection.setPosition(m_map.sourcePosition(cursor.anchor()));
         m_selection.setPosition(m_map.sourcePosition(cursor.position()), QTextCursor::KeepAnchor);
+        updateImageSelection();
         queueRefresh();
         emit sourceSelectionChanged();
     });
@@ -53,6 +57,7 @@ LivePreview::LivePreview(QPlainTextEdit *source, QWidget *parent)
         const auto position = m_map.sourcePosition(textCursor().position());
         if (position == m_selection.position() && !m_selection.hasSelection()) return;
         m_selection.setPosition(position);
+        updateImageSelection();
         queueRefresh();
         emit sourceSelectionChanged();
     });
@@ -61,15 +66,18 @@ LivePreview::LivePreview(QPlainTextEdit *source, QWidget *parent)
         setSourceSelection(int(sourceBegin), int(sourceBegin));
         setFocus();
     });
+    connect(this, &VaultPreviewBrowser::imageLayoutWidthChanged, this, &LivePreview::invalidateProjection);
     setupTableTools();
+    setupImageTools();
 }
 
 void LivePreview::setEditable(bool editable) {
     if (isReadOnly() != !editable) setReadOnly(!editable);
     setGeoGebraEditable(editable);
     setTextInteractionFlags(editable ? Qt::TextEditorInteraction | Qt::LinksAccessibleByMouse : Qt::TextBrowserInteraction);
-    if (!editable) cancelTableDrag();
+    if (!editable) { cancelTableDrag(); cancelImageResize(); }
     refreshTableTools();
+    refreshImageTools();
 }
 
 int LivePreview::sourcePosition() const { return m_selection.position(); }
@@ -81,11 +89,13 @@ void LivePreview::setSourceSelection(int anchor, int position) {
     const int end = m_source->document()->characterCount() - 1;
     m_selection.setPosition(qBound(0, anchor, end));
     m_selection.setPosition(qBound(0, position, end), QTextCursor::KeepAnchor);
+    updateImageSelection();
     if (m_composing) return;
     const int vertical = verticalScrollBar()->value();
     const int horizontal = horizontalScrollBar()->value();
     refresh();
     restoreCursor();
+    refreshImageTools();
     verticalScrollBar()->setValue(vertical);
     horizontalScrollBar()->setValue(horizontal);
     emit sourceSelectionChanged();
@@ -116,19 +126,25 @@ void LivePreview::invalidateProjection() {
 void LivePreview::refresh() {
     if (m_refreshing || m_composing) return;
     const auto markdown = m_source->toPlainText();
+    const auto base = document()->baseUrl();
+    if (m_imageResize && m_source->document()->revision() != m_imageResize->revision) cancelImageResize();
     m_projectedRevision = m_source->document()->revision();
     const qsizetype reveal = hasFocus() && !m_selection.hasSelection() ? sourcePosition() : -1;
-    if (!m_projectionInvalid && markdown == m_markdown && (reveal == m_revealed
+    if (!m_projectionInvalid && base == m_projectionBase && markdown == m_markdown && (reveal == m_revealed
         || (m_map.revealedBegin >= 0 && reveal >= m_map.revealedBegin && reveal <= m_map.revealedEnd))) return;
     const QScopedValueRollback rebuilding(m_refreshing, true);
     const int vertical = verticalScrollBar()->value(), horizontal = horizontalScrollBar()->value();
+    const bool changed = markdown != m_markdown;
     m_markdown = markdown;
+    m_projectionBase = base;
     m_revealed = reveal;
     m_projectionInvalid = false;
     m_map = renderMarkdown(m_markdown, reveal);
     restoreCursor();
     verticalScrollBar()->setValue(vertical);
     horizontalScrollBar()->setValue(horizontal);
+    if (changed) m_selectedImage = -1;
+    refreshImageTools();
     emit projectionChanged();
 }
 
@@ -251,7 +267,14 @@ bool LivePreview::replaceSelection(QString replacement, int direction) {
 }
 
 void LivePreview::keyPressEvent(QKeyEvent *event) {
-    if (m_drag && event->key() == Qt::Key_Escape) cancelTableDrag();
+    if (m_imageResize && event->key() == Qt::Key_Escape) { cancelImageResize(); event->accept(); }
+    else if (m_imageResize && event->key() == Qt::Key_Shift && !event->isAutoRepeat()) {
+        updateImageResizePreview(m_imageResize->lastPointer, true);
+        scheduleImageResizePaint();
+        event->accept();
+    }
+    else if (event->matches(QKeySequence::Copy) && m_selectedImage >= 0) copySelectedImage();
+    else if (m_drag && event->key() == Qt::Key_Escape) cancelTableDrag();
     else if (event->matches(QKeySequence::Save)) emit saveRequested();
     else if (event->matches(QKeySequence::Undo)) { if (!isReadOnly()) emit undoRequested(false); }
     else if (event->matches(QKeySequence::Redo)) { if (!isReadOnly()) emit undoRequested(true); }
@@ -277,6 +300,16 @@ void LivePreview::keyPressEvent(QKeyEvent *event) {
         return;
     }
     event->accept();
+}
+
+void LivePreview::keyReleaseEvent(QKeyEvent *event) {
+    if (m_imageResize && event->key() == Qt::Key_Shift && !event->isAutoRepeat()) {
+        updateImageResizePreview(m_imageResize->lastPointer, false);
+        scheduleImageResizePaint();
+        event->accept();
+        return;
+    }
+    VaultPreviewBrowser::keyReleaseEvent(event);
 }
 
 void LivePreview::inputMethodEvent(QInputMethodEvent *event) {
@@ -409,6 +442,11 @@ void LivePreview::mouseDoubleClickEvent(QMouseEvent *event) {
 
 void LivePreview::insertFromMimeData(const QMimeData *data) {
     if (!canInsertFromMimeData(data)) return;
+    if (hasImageInput(data)) {
+        if (cellAt(textCursor().position()) || selectionTouchesEmbed(textCursor().anchor(), textCursor().position())) return;
+        emit imageInputRequested(data, m_selection.selectionStart(), m_selection.selectionEnd());
+        return;
+    }
     const QString text = data->text();
     if (const auto wrapped = core::tryWrapPastedFormula(
             text, m_source->toPlainText(), m_selection.selectionStart(), m_selection.selectionEnd())) {
@@ -419,7 +457,7 @@ void LivePreview::insertFromMimeData(const QMimeData *data) {
 }
 
 bool LivePreview::canInsertFromMimeData(const QMimeData *data) const {
-    return !isReadOnly() && data && data->hasText();
+    return !isReadOnly() && data && (hasImageInput(data) || data->hasText());
 }
 
 void LivePreview::contextMenuEvent(QContextMenuEvent *event) {

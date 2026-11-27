@@ -326,7 +326,7 @@ void LivePreview::cancelTableDrag() {
 }
 
 bool LivePreview::event(QEvent *event) {
-    if (m_drag && event->type() == QEvent::ShortcutOverride &&
+    if ((m_drag || m_imageResize) && event->type() == QEvent::ShortcutOverride &&
         static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
         event->accept();
         return true;
@@ -335,6 +335,7 @@ bool LivePreview::event(QEvent *event) {
 }
 
 bool LivePreview::eventFilter(QObject *watched, QEvent *event) {
+    if (filterImageHandle(watched, event)) return true;
     const bool tableControl = watched == m_addColumn || watched == m_addRow ||
         watched == m_columnGrip;
     if (!m_drag && (watched == viewport() || tableControl)) {
@@ -397,6 +398,7 @@ void LivePreview::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void LivePreview::hideEvent(QHideEvent *event) {
+    cancelImageResize();
     m_tableMouse = {-1, -1};
     cancelTableDrag();
     VaultPreviewBrowser::hideEvent(event);
@@ -404,6 +406,9 @@ void LivePreview::hideEvent(QHideEvent *event) {
 
 void LivePreview::resizeEvent(QResizeEvent *event) {
     VaultPreviewBrowser::resizeEvent(event);
+    cancelImageResize();
+    invalidateProjection();
+    refreshImageTools();
     refreshTableTools();
 }
 
