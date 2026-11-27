@@ -78,6 +78,11 @@ public:
             path.cubicTo(18, 18, 15, 18, 12, 20);
             path.cubicTo(9, 18, 6, 18, 3, 19); path.closeSubpath();
             painter->drawPath(path); line(12, 7, 12, 20);
+        } else if (m_name == QStringLiteral("edit")) {
+            painter->drawRoundedRect(QRectF(3, 4, 18, 16), 2, 2);
+            line(7, 9, 17, 9);
+            line(7, 13, 15, 13);
+            line(7, 17, 12, 17);
         } else if (m_name == QStringLiteral("outline")) {
             for (int y : {6, 12, 18}) {
                 line(4, y, 5, y); line(9, y, y == 12 ? 17 : 20, y);
