@@ -2,6 +2,7 @@
 
 #include "core/geogebra_block.hpp"
 #include <QList>
+#include <QImage>
 #include <QString>
 #include <QUrl>
 #include <functional>
@@ -42,6 +43,17 @@ struct MarkdownTableSpan {
     QList<MarkdownTableRow> rows;
 };
 
+struct MarkdownImageSpan {
+    qsizetype begin, end;
+    int documentPosition;
+    QUrl url;
+    QSizeF size;
+    qreal maxWidth{};
+    bool editable;
+    qsizetype sizeOffset, sizeLength;
+    bool addSizeSeparator;
+};
+
 struct MarkdownRenderMap {
     QList<MarkdownTextSpan> spans;
     QList<MarkdownCellSpan> cells;
@@ -49,6 +61,7 @@ struct MarkdownRenderMap {
     QList<qsizetype> tableDropOffsets;
     QList<MarkdownSourceRange> embeddedPositions;
     QList<GeoGebraSpec> geogebraBlocks;
+    QList<MarkdownImageSpan> images;
     qsizetype revealedBegin{-1};
     qsizetype revealedEnd{-1};
 
@@ -62,6 +75,8 @@ struct MarkdownRenderOptions {
     std::function<std::optional<QString>(const QString &)> load;
     std::function<QUrl(const QString &)> fileUrl;
     std::function<bool(const QString &, bool)> collapsed;
+    std::function<QImage(const QUrl &)> imageResource;
+    qreal imageMaxWidth{};
 };
 
 class MarkdownRenderer {
