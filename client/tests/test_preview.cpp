@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QPainter>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -211,6 +212,151 @@ private slots:
         for (const auto &url : {QUrl::fromLocalFile(outside.filePath("outside.png")), QUrl("assets/linked.png"),
                 QUrl("kb:///.kb%2Fprivate.png"), QUrl("../outside.png"), QUrl("https://example.com/image.png")})
             QVERIFY(!browser.loadResource(QTextDocument::ImageResource, url).isValid());
+
+        browser.resize(300, 120);
+        browser.show();
+        const auto paintsPhoto = [&](const QString &markdown) {
+            browser.renderMarkdown(markdown);
+            QImage painted(300, 120, QImage::Format_RGB32);
+            painted.fill(Qt::white);
+            {
+                QPainter painter(&painted);
+                browser.document()->drawContents(&painter);
+            }
+            for (int y = 0; y < painted.height(); ++y)
+                for (int x = 0; x < painted.width(); ++x)
+                    if (painted.pixelColor(x, y) == Qt::blue) return true;
+            return false;
+        };
+        const auto drawsPhoto = [&](const QString &path) {
+            return paintsPhoto(QStringLiteral("![Photo|40x20](%1)").arg(path));
+        };
+        QVERIFY(drawsPhoto(QStringLiteral("assets/image.png")));
+        QVERIFY(!drawsPhoto(QUrl::fromLocalFile(outside.filePath("outside.png")).toString(QUrl::FullyEncoded)));
+        QVERIFY(!drawsPhoto(QDir(root.path()).relativeFilePath(outside.filePath("outside.png"))));
+        QVERIFY(!drawsPhoto(QStringLiteral("assets/linked.png")));
+        QVERIFY(!drawsPhoto(QStringLiteral(".kb/private.png")));
+
+        QFile embed(root.filePath("assets/Embed.md"));
+        QVERIFY(embed.open(QIODevice::WriteOnly));
+        const QByteArray embeddedImage("![Photo|40x20](image.png)\n");
+        QCOMPARE(embed.write(embeddedImage), embeddedImage.size());
+        embed.close();
+        QVERIFY(paintsPhoto(QStringLiteral("![[assets/Embed]]")));
+    }
+
+    void imageDimensionsAndAltRemainVisibleAtTheCaret() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QVERIFY(QDir().mkpath(root.filePath("assets")));
+        QImage image(400, 200, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(root.filePath("assets/example.png")));
+
+        ui::VaultPreviewBrowser browser;
+        browser.resize(680, 400);
+        browser.show();
+        browser.setNote(root.path(), "note.md");
+        const auto markdown = QStringLiteral("😀\n\n![label\\|literal|320x180](assets/example.png \"title\")\n\n"
+                                             "![[assets/example.png|180]]");
+        const auto caret = markdown.indexOf(u"literal");
+        for (const auto reveal : {qsizetype(-1), caret}) {
+            const auto map = browser.renderMarkdown(markdown, reveal);
+            QCOMPARE(map.images.size(), 2);
+            const QList<qsizetype> starts{markdown.indexOf(u"![label"), markdown.indexOf(u"![[assets")};
+            for (qsizetype i = 0; i < starts.size(); ++i) {
+                const auto &span = map.images[i];
+                const auto position = starts[i];
+                QCOMPARE(span.begin, position);
+                QCOMPARE(span.documentPosition, map.documentPosition(position));
+                QVERIFY(span.editable);
+                QVERIFY(!span.addSizeSeparator);
+                QTextCursor cursor(browser.document());
+                cursor.setPosition(span.documentPosition);
+                cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
+                const auto format = cursor.charFormat().toImageFormat();
+                QVERIFY2(format.isValid(), qPrintable(browser.toPlainText()));
+                const bool wiki = position > caret;
+                QCOMPARE(markdown.mid(span.sizeOffset, span.sizeLength),
+                         wiki ? QStringLiteral("180") : QStringLiteral("320x180"));
+                QCOMPARE(format.width(), wiki ? 180.0 : 320.0);
+                QCOMPARE(format.height(), wiki ? 90.0 : 180.0);
+                QCOMPARE(format.property(QTextFormat::ImageAltText).toString(),
+                         wiki ? QStringLiteral("assets/example.png") : QStringLiteral("label|literal"));
+                QVERIFY(cursor.blockFormat().alignment().testFlag(Qt::AlignHCenter));
+            }
+        }
+    }
+
+    void imageDimensionsRespectViewportAndPreserveOtherMarkdown() {
+        QTemporaryDir root;
+        QImage image(400, 200, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(root.filePath("example.png")));
+        ui::VaultPreviewBrowser browser;
+        browser.resize(680, 400);
+        browser.show();
+        browser.setNote(root.path(), "note.md");
+        const QString markdown = QStringLiteral("![[example.png| label\\|literal  ]]\n");
+        auto map = browser.renderMarkdown(markdown);
+        QCOMPARE(map.images.size(), 1);
+        auto span = map.images.constFirst();
+        QVERIFY(span.addSizeSeparator);
+        QCOMPARE(span.sizeLength, 0);
+        auto resized = markdown;
+        resized.insert(span.sizeOffset, QStringLiteral("|440x220"));
+        QCOMPARE(resized, QStringLiteral("![[example.png| label\\|literal|440x220  ]]\n"));
+        map = browser.renderMarkdown(resized);
+        QCOMPARE(map.images.constFirst().size, QSizeF(440, 220));
+
+        QSignalSpy widthChanged(&browser, &ui::VaultPreviewBrowser::imageLayoutWidthChanged);
+        browser.resize(300, 400);
+        QTRY_VERIFY(!widthChanged.isEmpty());
+        map = browser.renderMarkdown(resized);
+        span = map.images.constFirst();
+        QVERIFY(span.size.width() < 300);
+        QCOMPARE(span.size.height(), span.size.width() / 2);
+        QCOMPARE(resized.mid(span.sizeOffset, span.sizeLength), QStringLiteral("440x220"));
+
+        map = browser.renderMarkdown(QStringLiteral("| Image | Text |\n| --- | --- |\n"
+            "| ![a|120x60](example.png) | yes |\n"));
+        QCOMPARE(map.cells.size(), 4);
+        QCOMPARE(map.images.size(), 1);
+        QCOMPARE(map.images.constFirst().size, QSizeF(120, 60));
+
+        const auto normal = browser.renderMarkdown(QStringLiteral("![a|120x60](example.png)\n")).images.constFirst().maxWidth;
+        const auto quoted = browser.renderMarkdown(QStringLiteral("> ![a|120x60](example.png)\n")).images.constFirst().maxWidth;
+        QVERIFY(normal > 0 && quoted > 0);
+        QVERIFY(quoted < normal);
+    }
+
+    void imageResourceCacheReusesDecodedPixelsAndInvalidates() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QVERIFY(QDir().mkpath(root.filePath("assets")));
+        QImage first(400, 200, QImage::Format_RGB32);
+        first.fill(Qt::blue);
+        QVERIFY(first.save(root.filePath("assets/example.png")));
+
+        ui::VaultPreviewBrowser browser;
+        browser.resize(680, 400);
+        browser.setNote(root.path(), "note.md");
+        QCOMPARE(browser.imageDecodeCount(), 0);
+        auto map = browser.renderMarkdown(QStringLiteral("![a|160x80](assets/example.png)\n"));
+        QCOMPARE(map.images.size(), 1);
+        QCOMPARE(browser.imageDecodeCount(), 1);
+
+        map = browser.renderMarkdown(QStringLiteral("![a|200x100](assets/example.png)\n"));
+        QCOMPARE(map.images.constFirst().size, QSizeF(200, 100));
+        QCOMPARE(browser.imageDecodeCount(), 1);
+
+        QImage second(120, 60, QImage::Format_RGB32);
+        second.fill(Qt::red);
+        QVERIFY(second.save(root.filePath("assets/example.png")));
+        browser.invalidateImageCache({QStringLiteral("assets/example.png")});
+        map = browser.renderMarkdown(QStringLiteral("![a](assets/example.png)\n"));
+        QCOMPARE(map.images.constFirst().size, QSizeF(120, 60));
+        QCOMPARE(browser.imageDecodeCount(), 2);
     }
     void tableMenuCommandsAndEmptySortKeys() {
         using enum core::TableCommand;

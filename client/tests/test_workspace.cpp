@@ -8,6 +8,10 @@
 #include <QClipboard>
 #include <QCheckBox>
 #include <QDialog>
+#include <QMimeData>
+#include <QImage>
+#include <QDropEvent>
+#include <QDragEnterEvent>
 #include <QDate>
 #include <QContextMenuEvent>
 #include <QInputDialog>
@@ -132,6 +136,287 @@ class TestWorkspace : public QObject {
     }
 
 private slots:
+    void imagePasteAndDropOnSelectedFilesystem() {
+        QTemporaryDir root(QDir(qEnvironmentVariable("KB_TEST_FILESYSTEM_ROOT", QDir::tempPath())).filePath("kb-images-XXXXXX")), outside;
+        QVERIFY(root.isValid());
+        const auto note = root.filePath("Image.md");
+        QVERIFY(write(note, ""));
+        ui::MainWindow window(root.path());
+        window.show();
+        QVERIFY(window.openFile(note));
+        auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        QVERIFY(live);
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        auto *mime = new QMimeData;
+        mime->setImageData(image);
+        QApplication::clipboard()->setMimeData(mime);
+        QTest::keyClick(live, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(window.editor()->toPlainText().count(u"!["), 1, 5000);
+        const auto file = outside.filePath("drop.jpg");
+        QVERIFY(image.save(file));
+        QMimeData files;
+        files.setUrls({QUrl::fromLocalFile(file)});
+        auto end = live->textCursor();
+        end.movePosition(QTextCursor::End);
+        const auto point = live->cursorRect(end).center();
+        QDragEnterEvent enter(point, Qt::CopyAction, &files, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(live->viewport(), &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(point, Qt::CopyAction, &files, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(live->viewport(), &drop);
+        QVERIFY(drop.isAccepted());
+        QTRY_COMPARE_WITH_TIMEOUT(window.editor()->toPlainText().count(u"!["), 2, 5000);
+        QCOMPARE(QDir(root.filePath("assets")).entryList(QDir::Files).size(), 2);
+        QCOMPARE(read(root.filePath("assets/drop.jpg")), read(file));
+        const auto text = window.editor()->toPlainText();
+        window.editor()->undo();
+        QCOMPARE(window.editor()->toPlainText().count(u"!["), 1);
+        window.editor()->redo();
+        QCOMPARE(window.editor()->toPlainText(), text);
+    }
+    void imagePasteKeepsOriginAndClipboardCopy() {
+        QTemporaryDir root, other;
+        QVERIFY(write(root.filePath("a.md"), "before after"));
+        QVERIFY(write(root.filePath("b.md"), "other"));
+        ui::MainWindow window(root.path());
+        window.show();
+        QVERIFY(window.openFile(root.filePath("a.md")));
+        auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        QVERIFY(live);
+        live->setSourceSelection(7, 7);
+        auto *mime = new QMimeData;
+        QImage pixels(160, 80, QImage::Format_ARGB32);
+        pixels.fill(Qt::green);
+        mime->setImageData(pixels);
+        mime->setText("must not be inserted");
+        mime->setHtml("<img src='https://example.com/remote.png'>");
+        QApplication::clipboard()->setMimeData(mime);
+        QTest::keyClick(live, Qt::Key_V, Qt::ControlModifier);
+        auto local = window.editor()->textCursor();
+        local.setPosition(0);
+        local.insertText(QStringLiteral("Prefix "));
+
+        QVERIFY(window.openFile(root.filePath("b.md")));
+        QTRY_VERIFY_WITH_TIMEOUT(stored(window, "a.md").contains(u"![Image-"), 5000);
+        QCOMPARE(stored(window, "b.md"), QStringLiteral("other"));
+        QVERIFY(window.openFile(root.filePath("a.md")));
+        const auto text = window.editor()->toPlainText();
+        QVERIFY(text.startsWith(u"Prefix before "));
+
+        QVERIFY(!text.contains(u"must not"));
+        QCOMPARE(QDir(root.filePath("assets")).entryList(QDir::Files).size(), 1);
+        auto image = live->document()->find(QString(QChar::ObjectReplacementCharacter));
+        QVERIFY(!image.isNull());
+        auto cursor = image;
+        cursor.setPosition(image.selectionStart());
+        const auto rect = live->cursorRect(cursor);
+        QTest::mouseClick(live->viewport(), Qt::LeftButton, Qt::NoModifier, rect.topLeft() + QPoint(12, 12));
+        auto *handle = live->findChild<QToolButton *>("imageResizeHandle4");
+        QTRY_VERIFY(handle && handle->isVisible());
+        QTest::keyClick(live, Qt::Key_C, Qt::ControlModifier);
+        QVERIFY(QApplication::clipboard()->mimeData()->hasImage());
+        QVERIFY(QApplication::clipboard()->mimeData()->text().contains(u"assets/"));
+        {
+            QVERIFY(write(other.filePath("target.md"), "target"));
+            ui::MainWindow destination(other.path());
+            destination.show();
+            QVERIFY(destination.openFile(other.filePath("target.md")));
+            auto *target = destination.findChild<ui::LivePreview *>("workspaceLivePreview");
+            QVERIFY(target);
+            target->setSourceSelection(6, 6);
+            QTest::keyClick(target, Qt::Key_V, Qt::ControlModifier);
+            QTRY_VERIFY_WITH_TIMEOUT(destination.editor()->toPlainText().contains(u"assets/"), 5000);
+            QCOMPARE(QDir(other.filePath("assets")).entryList(QDir::Files).size(), 1);
+            QVERIFY(saveAll(destination));
+        }
+        live->setSourceSelection(text.size(), text.size());
+        QTest::keyClick(live, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(window.editor()->toPlainText().count(u"![Image-"), 2, 5000);
+        QCOMPARE(QDir(root.filePath("assets")).entryList(QDir::Files).size(), 1);
+        window.editor()->undo();
+        QCOMPARE(window.editor()->toPlainText(), text);
+        QVERIFY(saveAll(window));
+    }
+
+    void droppedImageUsesDropPositionAndSourceClipboard() {
+        QTemporaryDir root, external;
+        QVERIFY(write(root.filePath("Drop.md"), "first\n\nlast"));
+        QImage photo(40, 20, QImage::Format_RGB32);
+        photo.fill(Qt::red);
+        const auto input = external.filePath("drop.png");
+        QVERIFY(photo.save(input));
+        ui::MainWindow window(root.path());
+        window.show();
+        QVERIFY(window.openFile(root.filePath("Drop.md")));
+        auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        QVERIFY(live);
+        auto text = live->document()->find(QStringLiteral("last"));
+        auto at = text;
+        at.setPosition(text.selectionStart());
+        const auto point = live->cursorRect(at).center();
+        QMimeData files;
+        files.setUrls({QUrl::fromLocalFile(input)});
+        QDragEnterEvent enter(point, Qt::CopyAction, &files, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(live->viewport(), &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(point, Qt::CopyAction, &files, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(live->viewport(), &drop);
+        QVERIFY(drop.isAccepted());
+        QTRY_VERIFY_WITH_TIMEOUT(window.editor()->toPlainText().contains(u"drop.png"), 5000);
+        QVERIFY(window.editor()->toPlainText().indexOf(u"![") < window.editor()->toPlainText().indexOf(u"last"));
+        QCOMPARE(read(root.filePath("assets/drop.png")), read(input));
+        auto *sourceAction = window.findChild<QAction *>("sourceModeAction");
+        QVERIFY(sourceAction);
+        QCOMPARE(sourceAction->shortcut(), QKeySequence("Ctrl+Alt+1"));
+        sourceAction->trigger();
+        auto *source = groups(window).first()->findChild<editor::MarkdownEditor *>();
+        auto cursor = source->textCursor();
+        cursor.movePosition(QTextCursor::End);
+        source->setTextCursor(cursor);
+        auto *clipboard = new QMimeData;
+        clipboard->setUrls({QUrl::fromLocalFile(input)});
+        QApplication::clipboard()->setMimeData(clipboard);
+        QTest::keyClick(source, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(window.editor()->toPlainText().count(u"![drop"), 2, 5000);
+        QCOMPARE(QDir(root.filePath("assets")).entryList(QDir::Files).size(), 2);
+        const auto before = window.editor()->toPlainText();
+        window.findChild<QAction *>("readingModeAction")->trigger();
+        window.findChild<QAction *>("livePreviewModeAction")->trigger();
+        QCOMPARE(window.editor()->toPlainText(), before);
+        QVERIFY(saveAll(window));
+    }
+
+
+    void multipleImagesPreserveOrderAndRejectBadFiles() {
+        QTemporaryDir root, external;
+        QVERIFY(write(root.filePath("Batch.md"), "before after"));
+        QImage pixels(40, 20, QImage::Format_RGB32);
+        pixels.fill(Qt::red);
+        QVERIFY(pixels.save(external.filePath("first.png")));
+        pixels.fill(Qt::green);
+        QVERIFY(pixels.save(external.filePath("second.png")));
+        QVERIFY(write(external.filePath("broken.png"), "not an image"));
+        ui::MainWindow window(root.path());
+        window.show();
+        QVERIFY(window.openFile(root.filePath("Batch.md")));
+        auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        QVERIFY(live);
+        live->setSourceSelection(7, 7);
+        auto *mime = new QMimeData;
+        mime->setUrls({QUrl::fromLocalFile(external.filePath("first.png")),
+                       QUrl::fromLocalFile(external.filePath("broken.png")),
+                       QUrl::fromLocalFile(external.filePath("second.png")),
+                       QUrl::fromLocalFile(external.filePath("first.png"))});
+        QApplication::clipboard()->setMimeData(mime);
+        QTest::keyClick(live, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(window.editor()->toPlainText().count(u"!["), 3, 5000);
+        const auto text = window.editor()->toPlainText();
+        QVERIFY(text.indexOf(u"![first.png]") < text.indexOf(u"![second.png]"));
+        QVERIFY(text.indexOf(u"![second.png]") < text.indexOf(u"![first (1).png]"));
+        QCOMPARE(QDir(root.filePath("assets")).entryList(QDir::Files).size(), 3);
+        QVERIFY(!QFileInfo::exists(root.filePath("assets/broken.png")));
+        window.editor()->undo();
+        QCOMPARE(window.editor()->toPlainText(), QStringLiteral("before after"));
+        window.editor()->redo();
+        QCOMPARE(window.editor()->toPlainText(), text);
+        live->setEditable(false);
+        QTest::keyClick(live, Qt::Key_V, Qt::ControlModifier);
+        QTest::qWait(50);
+        QCOMPARE(window.editor()->toPlainText(), text);
+        QCOMPARE(QDir(root.filePath("assets")).entryList(QDir::Files).size(), 3);
+        live->setEditable(true);
+        QVERIFY(saveAll(window));
+        QVERIFY(window.closeCurrentTab());
+        QVERIFY(window.openFile(root.filePath("Batch.md")));
+        QCOMPARE(window.editor()->toPlainText(), text);
+    }
+
+    void closedOriginCancelsImageReferenceInsertion() {
+        QTemporaryDir root;
+        QVERIFY(write(root.filePath("original.md"), "original"));
+        QVERIFY(write(root.filePath("next.md"), "next"));
+        ui::MainWindow window(root.path());
+        window.show();
+        QVERIFY(window.openFile(root.filePath("original.md")));
+        auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        auto *mime = new QMimeData;
+        QImage image(80, 40, QImage::Format_RGB32);
+        image.fill(Qt::yellow);
+        mime->setImageData(image);
+        QApplication::clipboard()->setMimeData(mime);
+        QTest::keyClick(live, Qt::Key_V, Qt::ControlModifier);
+        QVERIFY(window.closeCurrentTab());
+        QVERIFY(window.openFile(root.filePath("next.md")));
+        QTest::qWait(150);
+        QCOMPARE(window.editor()->toPlainText(), QStringLiteral("next"));
+        QCOMPARE(read(root.filePath("original.md")), QByteArray("original"));
+        QVERIFY(saveAll(window));
+    }
+
+    void selectedImageResizesOnceAndEscapeCancels() {
+        QTemporaryDir root;
+        QVERIFY(QDir().mkpath(root.filePath("assets")));
+        QImage pixels(160, 80, QImage::Format_ARGB32);
+        pixels.fill(Qt::blue);
+        QVERIFY(pixels.save(root.filePath("assets/photo.png")));
+        const auto path = root.filePath("Picture.md");
+        const QByteArray initial("![photo|160x80](assets/photo.png)\n");
+        QVERIFY(write(path, initial));
+        ui::MainWindow window(root.path());
+        window.show();
+        QVERIFY(window.openFile(path));
+        auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        QVERIFY(live);
+        QTest::qWait(20);
+        auto select = [&] {
+            const auto found = live->document()->find(QString(QChar::ObjectReplacementCharacter));
+            if (found.isNull()) return false;
+            QTextCursor cursor(live->document());
+            cursor.setPosition(found.selectionStart());
+            QTest::mouseClick(live->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              live->cursorRect(cursor).topLeft() + QPoint(10,10));
+            return true;
+        };
+        QVERIFY(select());
+        auto *handle = live->findChild<QToolButton *>("imageResizeHandle4");
+        QTRY_VERIFY(handle && handle->isVisible());
+        const auto drag = [&](bool proportional, QPoint delta = QPoint(20, 10)) {
+            QTest::mousePress(handle, Qt::LeftButton, proportional ? Qt::ShiftModifier : Qt::NoModifier);
+            const auto destination = handle->mapToGlobal(handle->rect().center()) + delta;
+            QMouseEvent move(QEvent::MouseMove, handle->mapFromGlobal(destination), destination,
+                Qt::NoButton, Qt::LeftButton, proportional ? Qt::ShiftModifier : Qt::NoModifier);
+            QApplication::sendEvent(handle, &move);
+        };
+        const auto cursorWidth = live->cursorWidth();
+        drag(false);
+        QCOMPARE(live->cursorWidth(), 0);
+        QTest::mouseRelease(handle, Qt::LeftButton);
+        QCOMPARE(live->cursorWidth(), cursorWidth);
+        QVERIFY(window.editor()->toPlainText().contains(u"|180x90]"));
+        window.editor()->undo();
+        QCOMPARE(window.editor()->toPlainText().toUtf8(), initial);
+        QVERIFY(select());
+        drag(true);
+        QTest::keyClick(live, Qt::Key_Escape);
+        QCOMPARE(live->cursorWidth(), cursorWidth);
+        QTest::mouseRelease(handle, Qt::LeftButton);
+        QCOMPARE(window.editor()->toPlainText().toUtf8(), initial);
+        QVERIFY(select());
+        drag(true, QPoint(20, 40));
+        QTest::mouseRelease(handle, Qt::LeftButton);
+        QVERIFY(window.editor()->toPlainText().contains(u"|240x120]"));
+        const auto found = live->document()->find(QString(QChar::ObjectReplacementCharacter));
+        QTextCursor at(live->document());
+        at.setPosition(found.selectionStart());
+        QTest::mouseClick(live->viewport(), Qt::LeftButton, Qt::NoModifier, live->cursorRect(at).topLeft() + QPoint(10,10));
+        QTest::keyClick(live, Qt::Key_Right);
+        QVERIFY(!handle->isVisible());
+        live->setEditable(false);
+        QVERIFY(!handle->isVisible());
+        QVERIFY(saveAll(window));
+    }
+
     void sourceContextMenuTargetsClickAndUsesOneUndo() {
         QTemporaryDir root;
         const auto path = root.filePath("Menu.md");
@@ -429,6 +714,7 @@ private slots:
         QVERIFY(window.openFile(origin));
         auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
         QVERIFY(live);
+        live->setSourceSelection(0, 0);
         QVERIFY(live->toPlainText().contains(u"Old body"));
         QVERIFY(window.openFile(detail));
         auto cursor = window.editor()->textCursor();
@@ -885,6 +1171,9 @@ private slots:
             QVERIFY(window.openFile(root.filePath("a.md")));
             QVERIFY(window.openFile(root.filePath("b.md")));
             auto cursor = window.editor()->textCursor(); cursor.setPosition(3); window.editor()->setTextCursor(cursor);
+            auto *live = groups(window).first()->currentWidget()->findChild<ui::LivePreview *>("workspaceLivePreview");
+            QVERIFY(live);
+            live->setSourceSelection(3, 3);
             QVERIFY(window.splitEditor(Qt::Horizontal));
             QVERIFY(QMetaObject::invokeMethod(&window, "onActionTogglePreview"));
             QVERIFY(QMetaObject::invokeMethod(&window, "onActionTogglePreview"));
@@ -1541,6 +1830,207 @@ private slots:
         QCOMPARE(window.editor()->toPlainText(), linked);
         window.editor()->undo();
         QCOMPARE(window.editor()->toPlainText(), QString::fromUtf8(read(source)));
+    }
+
+    void proportionalImageResizeHandlesShiftToggleAndCoalescing() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QVERIFY(QDir().mkpath(root.filePath("assets")));
+        QImage pixels(3200, 1600, QImage::Format_ARGB32);
+        pixels.fill(Qt::darkCyan);
+        QVERIFY(pixels.save(root.filePath("assets/large.png")));
+        QImage small(160, 80, QImage::Format_ARGB32);
+        small.fill(Qt::blue);
+        QVERIFY(small.save(root.filePath("assets/small.png")));
+
+        const auto note = root.filePath("Proportional.md");
+        const QByteArray initial("![small|160x80](assets/small.png)\n\n> ![quoted|160x80](assets/small.png)\n");
+        QVERIFY(write(note, initial));
+        ui::MainWindow window(root.path());
+        window.resize(1280, 800);
+        window.show();
+        QVERIFY(window.openFile(note));
+        auto *live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        QVERIFY(live);
+        QTest::qWait(20);
+        const int initialDecodes = live->imageDecodeCount();
+        QVERIFY(initialDecodes >= 1);
+
+        const auto selectImage = [&](int occurrence) {
+            QTextCursor search(live->document());
+            for (int i = 0; i <= occurrence; ++i) {
+                search = live->document()->find(QString(QChar::ObjectReplacementCharacter), search);
+                if (search.isNull()) return false;
+            }
+            QTextCursor at(live->document());
+            at.setPosition(search.selectionStart());
+            QTest::mouseClick(live->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              live->cursorRect(at).topLeft() + QPoint(10, 10));
+            return true;
+        };
+        const auto handleCenter = [](QToolButton *h) {
+            return h->mapTo(h->parentWidget(), h->rect().center());
+        };
+        const auto dragHandle = [&](int index, QPoint delta, Qt::KeyboardModifiers mods) -> QToolButton * {
+            auto *h = live->findChild<QToolButton *>(QStringLiteral("imageResizeHandle%1").arg(index));
+            if (!h || !h->isVisible()) return nullptr;
+            QTest::mousePress(h, Qt::LeftButton, mods);
+            const auto dest = h->mapToGlobal(h->rect().center()) + delta;
+            QMouseEvent move(QEvent::MouseMove, h->mapFromGlobal(dest), dest, Qt::NoButton, Qt::LeftButton, mods);
+            QApplication::sendEvent(h, &move);
+            return h;
+        };
+
+        // 1. Corner handles with Shift keep opposite corner anchored.
+        QVERIFY(selectImage(0));
+        auto *frame = live->findChild<QWidget *>("imageResizeFrame");
+        QVERIFY(frame);
+        auto *br = live->findChild<QToolButton *>("imageResizeHandle4");
+        auto *tl = live->findChild<QToolButton *>("imageResizeHandle0");
+        QTRY_VERIFY(br && br->isVisible() && tl && tl->isVisible());
+        const QPoint initialBr = handleCenter(br);
+        QVERIFY(dragHandle(0, QPoint(-40, -10), Qt::ShiftModifier));
+        QCOMPARE(handleCenter(br), initialBr);
+        QCOMPARE(handleCenter(tl), initialBr - QPoint(200, 100));
+        QTest::mouseRelease(tl, Qt::LeftButton);
+        QVERIFY(window.editor()->toPlainText().contains(u"|200x100]"));
+        window.editor()->undo();
+        QCOMPARE(window.editor()->toPlainText().toUtf8(), initial);
+
+        // 2. Side handle WITHOUT Shift changes only its axis; WITH Shift scales proportionally around opposite midpoint.
+        QVERIFY(selectImage(0));
+        auto *rightHandle = dragHandle(3, QPoint(40, 30), Qt::NoModifier);
+        QVERIFY(rightHandle);
+        QTest::mouseRelease(rightHandle, Qt::LeftButton);
+        QVERIFY(window.editor()->toPlainText().contains(u"|200x80]"));
+        window.editor()->undo();
+
+        QVERIFY(selectImage(0));
+        auto *leftHandle = live->findChild<QToolButton *>("imageResizeHandle7");
+        const QPoint anchoredLeftMid = handleCenter(leftHandle);
+        rightHandle = dragHandle(3, QPoint(40, 30), Qt::ShiftModifier);
+        QVERIFY(rightHandle);
+        QCOMPARE(handleCenter(leftHandle), anchoredLeftMid);
+        QCOMPARE(handleCenter(rightHandle), anchoredLeftMid + QPoint(200, 0));
+        QTest::mouseRelease(rightHandle, Qt::LeftButton);
+        QVERIFY(window.editor()->toPlainText().contains(u"|200x100]"));
+        window.editor()->undo();
+
+        QVERIFY(selectImage(0));
+        auto *topHandle = live->findChild<QToolButton *>("imageResizeHandle1");
+        const QPoint anchoredTopMid = handleCenter(topHandle);
+        auto *bottomHandle = dragHandle(5, QPoint(25, 20), Qt::ShiftModifier);
+        QVERIFY(bottomHandle);
+        QCOMPARE(handleCenter(topHandle), anchoredTopMid);
+        QCOMPARE(handleCenter(bottomHandle), anchoredTopMid + QPoint(0, 100));
+        QTest::mouseRelease(bottomHandle, Qt::LeftButton);
+        QVERIFY(window.editor()->toPlainText().contains(u"|200x100]"));
+        window.editor()->undo();
+
+        // 3. Toggling Shift mid-drag (stationary and moving) never jumps.
+        QVERIFY(selectImage(0));
+        auto *h4 = live->findChild<QToolButton *>("imageResizeHandle4");
+        QTest::mousePress(h4, Qt::LeftButton, Qt::NoModifier);
+        const auto startGlobal = h4->mapToGlobal(h4->rect().center());
+        const auto step1 = startGlobal + QPoint(40, 80); // 160x80 -> 200x160
+        QMouseEvent move1(QEvent::MouseMove, h4->mapFromGlobal(step1), step1, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(h4, &move1);
+        const QRect beforeShift = frame->geometry();
+        QKeyEvent shiftDown(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
+        QApplication::sendEvent(live, &shiftDown);
+        QCOMPARE(frame->geometry(), beforeShift);
+        const auto step2 = step1 + QPoint(40, 10); // 200x160 * 1.2 = 240x192
+        QMouseEvent move2(QEvent::MouseMove, h4->mapFromGlobal(step2), step2, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(h4, &move2);
+        const QRect beforeReleaseShift = frame->geometry();
+        QKeyEvent shiftUp(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier);
+        QApplication::sendEvent(live, &shiftUp);
+        QCOMPARE(frame->geometry(), beforeReleaseShift);
+        const auto step3 = step2 + QPoint(10, 8); // 250x200
+        QMouseEvent move3(QEvent::MouseMove, h4->mapFromGlobal(step3), step3, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(h4, &move3);
+        QTest::mouseRelease(h4, Qt::LeftButton);
+        QVERIFY(window.editor()->toPlainText().contains(u"|250x200]"));
+        window.editor()->undo();
+        QCOMPARE(window.editor()->toPlainText().toUtf8(), initial);
+        window.editor()->redo();
+        QVERIFY(window.editor()->toPlainText().contains(u"|250x200]"));
+        window.editor()->undo();
+
+        // 4. Layout limits preserve aspect ratio and keep handles attached (narrow window + blockquote).
+        window.resize(420, 600);
+        QTest::qWait(30);
+        QVERIFY(selectImage(1));
+        bottomHandle = dragHandle(5, QPoint(0, 1000), Qt::ShiftModifier);
+        QVERIFY(bottomHandle);
+        const QPoint clampedBottom = handleCenter(bottomHandle);
+        const QPoint clampedRight = handleCenter(live->findChild<QToolButton *>("imageResizeHandle3"));
+        const QPoint clampedLeft = handleCenter(live->findChild<QToolButton *>("imageResizeHandle7"));
+        const int clampedW = clampedRight.x() - clampedLeft.x();
+        const int clampedH = clampedBottom.y() - handleCenter(live->findChild<QToolButton *>("imageResizeHandle1")).y();
+        QVERIFY(clampedW <= live->viewport()->width() - 24 - 15);
+        QVERIFY(qAbs(double(clampedW) / qMax(1, clampedH) - 2.0) < 0.05);
+        QTest::mouseRelease(bottomHandle, Qt::LeftButton);
+        const QRegularExpression dimRe(QStringLiteral(R"(\|([0-9]+)x([0-9]+)\])"));
+        const auto dimMatch = dimRe.match(window.editor()->toPlainText().mid(window.editor()->toPlainText().indexOf(u"quoted")));
+        QVERIFY(dimMatch.hasMatch());
+        const int committedW = dimMatch.captured(1).toInt();
+        const int committedH = dimMatch.captured(2).toInt();
+        QVERIFY(committedW <= live->viewport()->width() - 24 - 15);
+        QVERIFY(qAbs(committedW - clampedW) <= 1);
+        QVERIFY(qAbs(committedH - clampedH) <= 1);
+        QVERIFY(qAbs(double(committedW) / qMax(1, committedH) - 2.0) < 0.05);
+        window.editor()->undo();
+
+        // Minimum bound preserves 2:1 ratio (2x1).
+        QVERIFY(selectImage(0));
+        h4 = dragHandle(4, QPoint(-500, -500), Qt::ShiftModifier);
+        QVERIFY(h4);
+        QTest::mouseRelease(h4, Qt::LeftButton);
+        QVERIFY(window.editor()->toPlainText().contains(u"|2x1]"));
+        window.editor()->undo();
+
+        // 5. Coalescing and zero redundant disk decodes during rapid drag & commit on near-limit image.
+        window.resize(1280, 800);
+        const auto largeNote = root.filePath("Large.md");
+        QVERIFY(write(largeNote, "![large|640x320](assets/large.png)\n"));
+        QVERIFY(saveAll(window));
+        QVERIFY(window.closeCurrentTab());
+        QVERIFY(window.openFile(largeNote));
+        live = window.findChild<ui::LivePreview *>("workspaceLivePreview");
+        QVERIFY(live);
+        QTest::qWait(20);
+        const int decodesAfterOpen = live->imageDecodeCount();
+        QCOMPARE(decodesAfterOpen, 1);
+        QVERIFY(selectImage(0));
+        h4 = live->findChild<QToolButton *>("imageResizeHandle4");
+        QTRY_VERIFY(h4 && h4->isVisible());
+        const int flushesBefore = live->imageResizeFlushCount();
+        QElapsedTimer dragTimer;
+        dragTimer.start();
+        QTest::mousePress(h4, Qt::LeftButton, Qt::ShiftModifier);
+        const auto originPos = h4->mapToGlobal(h4->rect().center());
+        for (int step = 1; step <= 60; ++step) {
+            const auto pos = originPos + QPoint(step * 2, step);
+            QMouseEvent move(QEvent::MouseMove, h4->mapFromGlobal(pos), pos, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+            QApplication::sendEvent(h4, &move);
+        }
+        const qint64 burstMs = dragTimer.elapsed();
+        const int burstFlushes = live->imageResizeFlushCount() - flushesBefore;
+        QVERIFY(burstFlushes >= 1 && burstFlushes < 15);
+        QCOMPARE(live->imageDecodeCount(), decodesAfterOpen);
+        QElapsedTimer releaseTimer;
+        releaseTimer.start();
+        QTest::mouseRelease(h4, Qt::LeftButton);
+        const qint64 releaseMs = releaseTimer.elapsed();
+        qInfo("Image resize timings: burst60=%lldms (%d flushes), release=%lldms",
+              static_cast<long long>(burstMs), burstFlushes, static_cast<long long>(releaseMs));
+        QVERIFY(window.editor()->toPlainText().contains(u"|760x380]"));
+        QCOMPARE(live->imageDecodeCount(), decodesAfterOpen);
+        QVERIFY(saveAll(window));
+        QVERIFY(window.closeCurrentTab());
+        QVERIFY(window.openFile(largeNote));
+        QVERIFY(window.editor()->toPlainText().contains(u"|760x380]"));
     }
 };
 QTEST_MAIN(TestWorkspace)

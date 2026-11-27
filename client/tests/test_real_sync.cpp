@@ -161,6 +161,7 @@ private slots:
     void test_restore_reconfirms_after_peer_edit();
     void test_table_drag_cancels_after_peer_edit();
     void test_formatted_edit_and_local_undo_with_peer();
+    void test_image_size_converges_and_does_not_change_attachment();
     void test_compacted_document_bootstraps_from_real_server();
 
 private:
@@ -2849,6 +2850,116 @@ void TestRealSync::test_formatted_edit_and_local_undo_with_peer() {
     QCOMPARE(a.editor()->toPlainText(), restored);
     QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), restored, 8000);
     QVERIFY(live->toPlainText().contains(u"world next"));
+}
+
+
+void TestRealSync::test_image_size_converges_and_does_not_change_attachment() {
+    const auto &token = m_attachment_owner.token;
+    const auto vault = m_transport->createVault(token, "Image resize");
+    QVERIFY(vault.success);
+    QTemporaryDir aDir, bDir;
+    QVERIFY(QDir().mkpath(aDir.filePath("assets")));
+    QImage photo(160, 80, QImage::Format_RGB32);
+    photo.fill(Qt::darkCyan);
+    const auto imagePath = aDir.filePath("assets/photo.png");
+    const auto read = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto path = aDir.filePath("Image.md"), peerPath = bDir.filePath("Image.md");
+    const QByteArray markdown("![photo|160](assets/photo.png)\n\n![second|80x40](assets/photo.png)\n");
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(markdown), markdown.size());
+    }
+    ui::MainWindow a(aDir.path()), b(bDir.path());
+    a.show();
+    b.show();
+    QVERIFY(a.openFile(path));
+    QVERIFY(a.configureSync(m_base_url, token, vault.vault_id));
+    a.triggerSync();
+    QTRY_VERIFY_WITH_TIMEOUT(!a.changeQueue().getServerDocumentId("Image.md").isEmpty(), 8000);
+    QVERIFY(b.configureSync(m_base_url, token, vault.vault_id));
+    b.triggerSync();
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(peerPath), 8000);
+    QVERIFY(b.openFile(peerPath));
+    auto *other = b.findChild<ui::LivePreview *>("workspaceLivePreview");
+    QVERIFY(other);
+    const auto photoFormat = [&] {
+        return other->document()->find(QString(QChar::ObjectReplacementCharacter)).charFormat().toImageFormat();
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText().toUtf8(), markdown, 8000);
+    QVERIFY(photoFormat().isValid());
+    QCOMPARE(photoFormat().height(), 0.0);
+
+    QVERIFY(photo.save(imagePath));
+    const auto original = read(imagePath);
+    a.triggerSync();
+    QTRY_VERIFY_WITH_TIMEOUT(m_transport->listAttachments(token, vault.vault_id).attachments.size() == 1, 8000);
+    b.triggerSync();
+    QTRY_COMPARE_WITH_TIMEOUT(read(bDir.filePath("assets/photo.png")), original, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(photoFormat().height(), 80.0, 5000);
+    QCOMPARE(b.editor()->toPlainText().toUtf8(), markdown);
+    auto *live = a.findChild<ui::LivePreview *>("workspaceLivePreview");
+    QVERIFY(live);
+    const auto selected = live->document()->find(QString(QChar::ObjectReplacementCharacter));
+    QVERIFY(!selected.isNull());
+    QTextCursor at(live->document());
+    at.setPosition(selected.selectionStart());
+    QTest::mouseClick(live->viewport(), Qt::LeftButton, Qt::NoModifier, live->cursorRect(at).topLeft() + QPoint(10,10));
+    auto *handle = live->findChild<QToolButton *>("imageResizeHandle4");
+    QTRY_VERIFY(handle && handle->isVisible());
+    QTest::mousePress(handle, Qt::LeftButton);
+    const auto destination = handle->mapToGlobal(handle->rect().center()) + QPoint(20,10);
+    QMouseEvent move(QEvent::MouseMove, handle->mapFromGlobal(destination), destination,
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(handle, &move);
+    QTest::mouseRelease(handle, Qt::LeftButton);
+    const auto expected = QStringLiteral("![photo|180x90](assets/photo.png)\n\n![second|80x40](assets/photo.png)\n");
+    QCOMPARE(a.editor()->toPlainText(), expected);
+    QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), expected, 8000);
+    QCOMPARE(photoFormat().width(), 180.0);
+    a.editor()->undo();
+    QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText().toUtf8(), markdown, 8000);
+    const auto proportional = live->document()->find(QString(QChar::ObjectReplacementCharacter));
+    at.setPosition(proportional.selectionStart());
+    QTest::mouseClick(live->viewport(), Qt::LeftButton, Qt::NoModifier, live->cursorRect(at).topLeft() + QPoint(10,10));
+    auto *sideHandle = live->findChild<QToolButton *>("imageResizeHandle3");
+    QTRY_VERIFY(sideHandle && sideHandle->isVisible());
+    QTest::mousePress(sideHandle, Qt::LeftButton, Qt::ShiftModifier);
+    const auto sideDestination = sideHandle->mapToGlobal(sideHandle->rect().center()) + QPoint(40, 20);
+    QMouseEvent sideMove(QEvent::MouseMove, sideHandle->mapFromGlobal(sideDestination), sideDestination,
+                         Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+    QApplication::sendEvent(sideHandle, &sideMove);
+    QTest::mouseRelease(sideHandle, Qt::LeftButton);
+    const auto proportionalExpected = QStringLiteral("![photo|200x100](assets/photo.png)\n\n![second|80x40](assets/photo.png)\n");
+    QCOMPARE(a.editor()->toPlainText(), proportionalExpected);
+    QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), proportionalExpected, 8000);
+    QCOMPARE(photoFormat().width(), 200.0);
+    QCOMPARE(photoFormat().height(), 100.0);
+    a.editor()->undo();
+    QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText().toUtf8(), markdown, 8000);
+    const auto again = live->document()->find(QString(QChar::ObjectReplacementCharacter));
+    at.setPosition(again.selectionStart());
+    QTest::mouseClick(live->viewport(), Qt::LeftButton, Qt::NoModifier, live->cursorRect(at).topLeft() + QPoint(10,10));
+    QTRY_VERIFY(handle->isVisible());
+    QTest::mousePress(handle, Qt::LeftButton);
+    QMouseEvent staleMove(QEvent::MouseMove, handle->mapFromGlobal(destination), destination,
+                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(handle, &staleMove);
+    auto peerEdit = b.editor()->textCursor();
+    peerEdit.setPosition(2);
+    peerEdit.setPosition(7, QTextCursor::KeepAnchor);
+    peerEdit.insertText(QStringLiteral("peer"));
+    b.triggerSync();
+    QTRY_COMPARE_WITH_TIMEOUT(a.editor()->toPlainText(), b.editor()->toPlainText(), 8000);
+    const auto peerMarkdown = b.editor()->toPlainText();
+    QCOMPARE(live->cursorWidth(), 1);
+    QTest::mouseRelease(handle, Qt::LeftButton);
+    QCOMPARE(a.editor()->toPlainText(), peerMarkdown);
+    QCOMPARE(read(imagePath), original);
+    QCOMPARE(read(bDir.filePath("assets/photo.png")), original);
 }
 
 void TestRealSync::test_compacted_document_bootstraps_from_real_server() {
