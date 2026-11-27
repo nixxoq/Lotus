@@ -26,6 +26,7 @@ class QDialog;
 class QListWidget;
 class QListWidgetItem;
 class QLineEdit;
+class QMimeData;
 class QToolButton;
 class QTreeWidget;
 class QTimer;
@@ -272,6 +273,8 @@ private:
     void saveGeoGebraState(WorkspaceView *view, const core::GeoGebraSpec &spec, const QByteArray &ggbBytes);
     void exportGeoGebraAttachment(WorkspaceView *view, const core::GeoGebraSpec &spec, const QByteArray &ggbBytes);
     void updateGeoGebraMetadata(WorkspaceView *view, const core::GeoGebraSpec &spec);
+    void importImages(WorkspaceView *view, const QMimeData *data, int begin, int end);
+    bool applySessionEdit(const std::shared_ptr<DocumentSession> &session, int revision, const core::TableEdit &edit);
     enum class PathAction { Rename, Associate, KeepBoth, ConfirmDeletion };
     bool changeDocumentPath(const QString &document_id, const QString &destination,
                             PathAction action, QString *error);
@@ -326,6 +329,7 @@ private:
     QString m_presence_document;
     QToolButton *m_source_button{};
     QToolButton *m_reading_button{};
+    QToolButton *m_live_button{};
     QStringList m_history;
     static constexpr qsizetype maxRecentNotes = 60;
     QStringList m_recent_note_ids;

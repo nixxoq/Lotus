@@ -1,3 +1,4 @@
+#include "ui/image_mime.hpp"
 #include "ui/main_window.hpp"
 #include "ui/workspace_theme.hpp"
 #include "ui/vault_preview.hpp"
@@ -27,6 +28,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
 #include <QMouseEvent>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
@@ -312,10 +314,12 @@ void MainWindow::setupUi() {
     m_reading_button = iconButton("reading", "Reading", header);
     m_source_button->setCheckable(true);
     m_reading_button->setCheckable(true);
-    connect(m_source_button, &QToolButton::clicked, this, [this] { setViewMode(m_active_view, 0); });
-    connect(m_reading_button, &QToolButton::clicked, this, [this] { setViewMode(m_active_view, 2); });
     headerLayout->addWidget(m_source_button);
     headerLayout->addWidget(m_reading_button);
+    m_live_button = iconButton("edit", "Live Preview", header);
+    m_live_button->setObjectName(QStringLiteral("workspaceLiveMode"));
+    m_live_button->setCheckable(true);
+    headerLayout->addWidget(m_live_button);
     auto *noteActions = new QToolButton(header);
     noteActions->setObjectName(QStringLiteral("noteActions"));
     noteActions->setText(QStringLiteral("⋯"));
@@ -465,6 +469,10 @@ MainWindow::WorkspaceView *MainWindow::addDocumentView(const std::shared_ptr<Doc
     view->editor->viewport()->installEventFilter(this);
     view->splitter->addWidget(view->editor);
     view->preview = new VaultPreviewBrowser(view->splitter);
+    connect(static_cast<VaultPreviewBrowser *>(view->preview), &VaultPreviewBrowser::imageLayoutWidthChanged, view->page, [this, view] {
+        view->readingPath.clear();
+        refreshDocumentViews(view->session);
+    });
     connect(static_cast<VaultPreviewBrowser *>(view->preview), &VaultPreviewBrowser::calloutFoldChanged, view->page, [this, view] {
         view->readingPath.clear();
         refreshDocumentViews(view->session);
@@ -498,6 +506,25 @@ MainWindow::WorkspaceView *MainWindow::addDocumentView(const std::shared_ptr<Doc
     connect(view->live, &LivePreview::insertLinkRequested, view->page, chooseLink);
     connect(view->editor, &editor::MarkdownEditor::markdownEditRequested, view->page,
             [this, view](int revision, const core::TableEdit &edit) { applyMarkdownEdit(view, revision, edit); });
+    connect(view->editor, &editor::MarkdownEditor::imageInputRequested, view->page,
+        [this, view](const QMimeData *data, int begin, int end) { importImages(view, data, begin, end); });
+    connect(view->live, &LivePreview::imageCopyRequested, view->page,
+        [this, view](QMimeData *data, const QUrl &url, const QSize &size) {
+            QString relative;
+            if (url.isLocalFile()) relative = m_vault.relativePath(url.toLocalFile());
+            else if (url.scheme() == u"kb") {
+                relative = url.path(QUrl::FullyDecoded);
+                while (relative.startsWith(u'/')) relative.remove(0, 1);
+            } else if (url.isRelative()) relative = QDir(QFileInfo(view->editor->filePath()).path()).relativeFilePath(
+                QUrl::fromLocalFile(view->editor->filePath()).resolved(url).toLocalFile());
+            QString absolute;
+            if (!m_vault.resolvePath(relative, &absolute)) return;
+            const QJsonObject info{{"vault",m_vault.rootPath()},{"path",relative},
+                                   {"width",size.width()},{"height",size.height()}};
+            data->setData(imageReferenceMime,QJsonDocument(info).toJson(QJsonDocument::Compact));
+        });
+    connect(view->live, &LivePreview::imageInputRequested, view->page,
+        [this, view](const QMimeData *data, int begin, int end) { importImages(view, data, begin, end); });
     connect(view->live, &LivePreview::tableEditRequested, view->page, [this, view](int revision, const core::TableEdit &edit) {
         applyMarkdownEdit(view, revision, edit);
     });
@@ -582,16 +609,24 @@ std::shared_ptr<MainWindow::DocumentSession> MainWindow::sessionForId(const QStr
 }
 void MainWindow::applyMarkdownEdit(WorkspaceView *view, int revision, const core::TableEdit &edit) {
     if (!view || view != m_active_view || view->mode == 2 || edit.edits.isEmpty() || m_path_resolution_pending) return;
-    const auto session = view->session;
+    const QPointer<QWidget> page(view->page);
+    if (!applySessionEdit(view->session, revision, edit) || !page || view != m_active_view || edit.caret < 0) return;
+    const auto document = view->editor->document();
+    const int caret = qBound(0, int(edit.caret), document->characterCount() - 1);
+    if (view->mode == 3) view->live->setSourceSelection(caret, caret);
+    else { QTextCursor cursor(document); cursor.setPosition(caret); view->editor->setTextCursor(cursor); }
+}
+
+bool MainWindow::applySessionEdit(const std::shared_ptr<DocumentSession> &session, int revision, const core::TableEdit &edit) {
     auto *document = session->owner->document();
-    if (session->owner->isReadOnly() || !session->replica) return;
+    if (m_path_resolution_pending || edit.edits.isEmpty() || session->owner->isReadOnly() || !session->replica || m_access_revoked) return false;
     if (document->revision() != revision) {
         statusBar()->showMessage(tr("The note changed. Open the menu and try again."), 4000);
-        return;
+        return false;
     }
     DocumentScope scope(*this, session);
     try {
-        if (QString::fromStdString(session->replica->getText()) != session->owner->toPlainText()) return;
+        if (QString::fromStdString(session->replica->getText()) != session->owner->toPlainText()) return false;
         QList<QByteArray> bytes;
         std::vector<CoreEngineTextEdit> operations;
         bytes.reserve(edit.edits.size());
@@ -617,27 +652,17 @@ void MainWindow::applyMarkdownEdit(WorkspaceView *view, int revision, const core
             cursor.endEditBlock();
             document->setModified(true);
         }
-        view->pinned = true;
-        if (edit.caret >= 0) {
-            const int caret = qBound(0, int(edit.caret), document->characterCount() - 1);
-            if (view->mode == 3) {
-                view->live->setSourceSelection(caret, caret);
-                view->live->ensureCursorVisible();
-            } else {
-                QTextCursor cursor(document);
-                cursor.setPosition(caret);
-                view->editor->setTextCursor(cursor);
-                view->editor->ensureCursorVisible();
-            }
-        }
+        for (auto *view : m_views) if (view->session == session) view->pinned = true;
         scheduleAutosave(session);
         persistEditorChanges();
         refreshVaultSearch();
         refreshDocumentViews(session);
         refreshInspector();
+        return true;
     } catch (const std::exception &error) {
         showPersistenceError(QString::fromUtf8(error.what()));
     }
+    return false;
 }
 
 void MainWindow::activateView(WorkspaceView *view) {
@@ -674,6 +699,12 @@ void MainWindow::focusView(WorkspaceView *view) {
 }
 void MainWindow::setViewMode(WorkspaceView *view, int mode) {
     if (!view) return;
+    const auto previous = view->mode;
+    const auto sourceCursor = view->editor->textCursor();
+    const int anchor = previous == 3 ? view->live->sourceAnchor() : previous == 2
+        ? view->readingMap.sourcePosition(view->preview->textCursor().anchor()) : sourceCursor.anchor();
+    const int head = previous == 3 ? view->live->sourcePosition() : previous == 2
+        ? view->readingMap.sourcePosition(view->preview->textCursor().position()) : sourceCursor.position();
     if (m_active_view == view && view->mode != mode) dismissLinkCompletion();
     const bool focused = view == m_active_view && QApplication::focusWidget() &&
         (view->page == QApplication::focusWidget() || view->page->isAncestorOf(QApplication::focusWidget()));
@@ -684,6 +715,22 @@ void MainWindow::setViewMode(WorkspaceView *view, int mode) {
     const auto inset = noteInset(view->mode == 1 ? view->editor->width() : view->page->width());
     view->title->setContentsMargins(inset, 0, inset, 0);
     refreshDocumentViews(view->session);
+    if (previous != view->mode) {
+        const int length = view->editor->document()->characterCount() - 1;
+        const int begin = qBound(0, anchor, length), end = qBound(0, head, length);
+        if (view->mode == 3) view->live->setSourceSelection(begin, end);
+        else if (view->mode == 2) {
+            auto cursor = view->preview->textCursor();
+            cursor.setPosition(view->readingMap.documentPosition(begin));
+            cursor.setPosition(view->readingMap.documentPosition(end), QTextCursor::KeepAnchor);
+            view->preview->setTextCursor(cursor);
+        } else {
+            auto cursor = view->editor->textCursor();
+            cursor.setPosition(begin);
+            cursor.setPosition(end, QTextCursor::KeepAnchor);
+            view->editor->setTextCursor(cursor);
+        }
+    }
     refreshWorkspace();
     if (focused) focusView(view);
     if (m_active_view == view) queuePresence();
@@ -762,6 +809,7 @@ void MainWindow::refreshWorkspace() {
     m_breadcrumbs->setText(relative.isEmpty() ? QStringLiteral("Your workspace") : relative);
     m_source_button->setEnabled(m_active_view != nullptr);
     m_reading_button->setEnabled(m_active_view != nullptr);
+    m_live_button->setEnabled(m_active_view != nullptr);
     if (auto *actions = findChild<QToolButton *>("noteActions")) actions->setEnabled(m_active_view != nullptr);
     if (auto *action = findChild<QAction *>("sourceModeAction")) action->setChecked(m_active_view && m_active_view->mode == 0);
     if (auto *action = findChild<QAction *>("readingModeAction")) action->setChecked(m_active_view && m_active_view->mode == 2);

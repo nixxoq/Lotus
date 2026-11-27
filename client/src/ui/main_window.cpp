@@ -5,6 +5,7 @@
 
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMenuBar>
 #include <QStatusBar>
 #include <QVBoxLayout>
@@ -302,9 +303,15 @@ void MainWindow::createMenus() {
     QAction *sync_now_act = tools_menu->addAction(QStringLiteral("Sync Now"));
     sync_now_act->setShortcut(QKeySequence(QStringLiteral("F5")));
     connect(sync_now_act, &QAction::triggered, this, &MainWindow::onActionSyncNow);
-    auto *source = addWorkspaceAction("Source", "sourceModeAction", "", [this] { setViewMode(m_active_view, 0); });
-    auto *reading = addWorkspaceAction("Reading", "readingModeAction", "", [this] { setViewMode(m_active_view, 2); });
-    auto *live = addWorkspaceAction("Live Preview", "livePreviewModeAction", "", [this] { setViewMode(m_active_view, 3); });
+    auto *source = addWorkspaceAction("Source", "sourceModeAction", "Ctrl+Alt+1", [this] { setViewMode(m_active_view, 0); });
+    auto *reading = addWorkspaceAction("Reading", "readingModeAction", "Ctrl+Alt+2", [this] { setViewMode(m_active_view, 2); });
+    auto *live = addWorkspaceAction("Live Preview", "livePreviewModeAction", "Ctrl+Alt+3", [this] { setViewMode(m_active_view, 3); });
+    for (const auto &[button, action] : {std::pair{m_source_button, source}, {m_reading_button, reading}, {m_live_button, live}}) {
+        action->setCheckable(true);
+        action->setIcon(button->icon());
+        button->setDefaultAction(action);
+        button->setToolTip(action->text() + QStringLiteral(" (") + action->shortcut().toString() + u')');
+    }
     for (auto *action : {source, reading, live}) action->setProperty("requiresNote", true);
     for (const auto *name : {"splitRightAction", "splitDownAction", "closeTabAction", "moveTabAction"}) {
         if (auto *action = workspace_menu->findChild<QAction *>(QLatin1String(name)))
@@ -947,6 +954,16 @@ void MainWindow::importAttachment(const QString &source) {
     if (file.suffix().compare(QStringLiteral("md"), Qt::CaseInsensitive) == 0
         || file.suffix().compare(QStringLiteral("markdown"), Qt::CaseInsensitive) == 0) {
         QMessageBox::information(this, QStringLiteral("Add Attachment"), QStringLiteral("Markdown files are notes. Choose a binary or other non-Markdown file."));
+        return;
+    }
+    if (m_active_view && QStringList{"png", "jpg", "jpeg", "gif", "webp", "bmp"}.contains(file.suffix().toLower())) {
+        QMimeData image;
+        image.setUrls({QUrl::fromLocalFile(source)});
+        const auto view = m_active_view;
+        const auto cursor = view->editor->textCursor();
+        const int begin = view->mode == 3 ? qMin(view->live->sourceAnchor(), view->live->sourcePosition()) : cursor.selectionStart();
+        const int end = view->mode == 3 ? qMax(view->live->sourceAnchor(), view->live->sourcePosition()) : cursor.selectionEnd();
+        importImages(view, &image, begin, end);
         return;
     }
     QString relative, destination, error;
@@ -2515,9 +2532,33 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
     connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentStatuses, this,
         [this, generation](const QList<kb_sync::AttachmentStatus> &statuses, const QString &error) {
             if (m_session_generation != generation) return;
+            QHash<QString, QString> previouslyPublished;
+            for (const auto &status : std::as_const(m_attachment_statuses))
+                if (status.state == u"published" && status.error.isEmpty())
+                    previouslyPublished.insert(status.path, status.sha256);
+            QSet<QString> published;
+            for (const auto &status : statuses)
+                if (status.state == u"published" && status.error.isEmpty() &&
+                    status.sha256 != previouslyPublished.value(status.path)) published.insert(status.path);
             m_attachment_statuses = statuses;
             refreshAttachments();
             if (!error.isEmpty()) onSyncFailed(error);
+            if (!published.isEmpty()) {
+                QSet<DocumentSession *> reading;
+                for (auto *view : m_views) {
+                    if (view->mode == 3 && view->live->usesImageResources(published)) {
+                        view->live->invalidateImageCache(published);
+                        view->live->invalidateProjection();
+                    } else if ((view->mode == 1 || view->mode == 2) &&
+                            static_cast<VaultPreviewBrowser *>(view->preview)->usesImageResources(published)) {
+                        static_cast<VaultPreviewBrowser *>(view->preview)->invalidateImageCache(published);
+                        view->readingPath.clear();
+                        reading.insert(view->session.get());
+                    }
+                }
+                for (const auto &session : m_sessions)
+                    if (reading.contains(session.get())) refreshDocumentViews(session);
+            }
             updatePreview();
         });
     connect(m_sync_worker.get(), &kb_sync::SyncWorker::syncStarted, this, [this, generation] {
