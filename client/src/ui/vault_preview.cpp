@@ -7,6 +7,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -105,6 +106,20 @@ bool VaultPreviewBrowser::triggerFocusedGeoGebraToLatex() {
 core::MarkdownRenderMap VaultPreviewBrowser::renderMarkdown(const QString &markdown, qsizetype reveal) {
     core::MarkdownRenderOptions options;
     options.path = m_note;
+    m_hasImages = false;
+    m_imagePaths.clear();
+    m_renderedImageWidth = imageLayoutWidth();
+    options.imageMaxWidth = m_renderedImageWidth;
+    QHash<QUrl, QImage> images;
+    options.imageResource = [this, &images](const QUrl &url) {
+        m_hasImages = true;
+        if (const auto it = images.constFind(url); it != images.cend()) return *it;
+        const auto path = imageResourcePath(url);
+        if (!path.isEmpty()) m_imagePaths.insert(core::Vault::normalizePath(path));
+        auto image = loadResource(QTextDocument::ImageResource, url).value<QImage>();
+        images.insert(url, image);
+        return image;
+    };
     options.collapsed = [this](const QString &key, bool fallback) {
         auto it = m_callouts.find(key);
         if (it == m_callouts.end()) it = m_callouts.insert(key, fallback);
@@ -231,11 +246,29 @@ void VaultPreviewBrowser::positionGeoGebraWidgets() {
     }
 }
 
+bool VaultPreviewBrowser::usesImageResources(const QSet<QString> &paths) const {
+    return m_imagePaths.intersects(paths);
+}
+
+void VaultPreviewBrowser::invalidateImageCache(const QSet<QString> &paths) {
+    if (paths.isEmpty()) {
+        m_imageCache.clear();
+        return;
+    }
+    for (const auto &path : paths) m_imageCache.remove(core::Vault::normalizePath(path));
+}
+
 void VaultPreviewBrowser::resizeEvent(QResizeEvent *event) {
     QTextBrowser::resizeEvent(event);
     const int margin = qMax(0, (width() - WorkspaceTheme::noteWidth) / 2);
     setViewportMargins(margin, 0, margin, 0);
     positionGeoGebraWidgets();
+    if (!m_hasImages || m_imageLayoutPending || imageLayoutWidth() == m_renderedImageWidth) return;
+    m_imageLayoutPending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_imageLayoutPending = false;
+        if (m_hasImages && imageLayoutWidth() != m_renderedImageWidth) emit imageLayoutWidthChanged();
+    });
 }
 
 void VaultPreviewBrowser::showEvent(QShowEvent *event) {
@@ -246,38 +279,69 @@ void VaultPreviewBrowser::showEvent(QShowEvent *event) {
 void VaultPreviewBrowser::hideEvent(QHideEvent *event) {
     QTextBrowser::hideEvent(event);
     for (auto *widget : std::as_const(m_geogebraWidgets)) widget->hide();
+
+}
+
+int VaultPreviewBrowser::imageLayoutWidth() const {
+    return qMax(1, viewport()->width() - 2 * WorkspaceTheme::documentMargin);
 }
 
 void VaultPreviewBrowser::setNote(const QString &root, const QString &relative_path) {
+    if (m_vault.rootPath() != root) m_imageCache.clear();
     if (m_vault.rootPath() != root || m_note != relative_path) m_callouts.clear();
     if (root.isEmpty() || relative_path.isEmpty() || !m_vault.open(root)) m_vault.close();
     m_note = relative_path;
     document()->setBaseUrl(QUrl::fromLocalFile(m_vault.absolutePath(relative_path)));
 }
 
-QVariant VaultPreviewBrowser::loadResource(int type, const QUrl &name) {
-    if (type != QTextDocument::ImageResource || !m_vault.isOpen()) return {};
-    QString relative;
-    if (name.isLocalFile()) relative = m_vault.relativePath(name.toLocalFile());
-    else if (name.scheme() == QStringLiteral("kb")) {
-        relative = QUrl::fromPercentEncoding(name.path(QUrl::FullyEncoded).toUtf8());
+QString VaultPreviewBrowser::imageResourcePath(const QUrl &name) const {
+    if (!m_vault.isOpen()) return {};
+    if (name.isLocalFile()) return m_vault.relativePath(name.toLocalFile());
+    if (name.scheme() == u"kb") {
+        auto relative = QUrl::fromPercentEncoding(name.path(QUrl::FullyEncoded).toUtf8());
         if (relative.startsWith('/')) relative.remove(0, 1);
         if (relative.startsWith('/')) relative.remove(0, 1);
-    } else if (name.isRelative()) {
+        return relative;
+    }
+    if (name.isRelative()) {
         const auto target = QUrl::fromPercentEncoding(name.path(QUrl::FullyEncoded).toUtf8());
-        relative = QDir::cleanPath(QDir(QFileInfo(m_note).path()).filePath(target));
-    } else return {};
+        return QDir::cleanPath(QDir(QFileInfo(m_note).path()).filePath(target));
+    }
+    return {};
+}
+
+QVariant VaultPreviewBrowser::loadResource(int type, const QUrl &name) {
+    if (type != QTextDocument::ImageResource) return {};
+    const auto relative = imageResourcePath(name);
     if (relative.isEmpty()) return {};
+    const auto normalized = core::Vault::normalizePath(relative);
+    const QFileInfo info(m_vault.absolutePath(normalized));
+    if (const auto cached = m_imageCache.constFind(normalized);
+        cached != m_imageCache.cend() && info.exists() && info.isFile() && !info.isSymLink() &&
+        info.size() == cached->fileSize &&
+        info.lastModified().toMSecsSinceEpoch() == cached->modifiedMs) {
+        return QVariant(cached->image);
+    }
     QByteArray bytes;
     QString error;
-    if (!m_vault.readFile(relative, &bytes, &error, 16 * 1024 * 1024)) return {};
+    if (!m_vault.readFile(relative, &bytes, &error, 16 * 1024 * 1024)) {
+        m_imageCache.remove(normalized);
+        return {};
+    }
     QBuffer buffer(&bytes);
     if (!buffer.open(QIODevice::ReadOnly)) return {};
     QImageReader reader(&buffer);
     const auto size = reader.size();
     if (!size.isValid() || quint64(size.width()) * quint64(size.height()) > 16 * 1024 * 1024) return {};
     const auto image = reader.read();
-    return image.isNull() ? QVariant() : QVariant(image);
+    if (image.isNull()) {
+        m_imageCache.remove(normalized);
+        return {};
+    }
+    ++m_imageDecodeCount;
+    if (m_imageCache.size() >= 64) m_imageCache.clear();
+    m_imageCache.insert(normalized, {image, info.size(), info.lastModified().toMSecsSinceEpoch()});
+    return QVariant(image);
 }
 
 } // namespace ui
