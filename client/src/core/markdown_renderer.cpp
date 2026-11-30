@@ -101,7 +101,6 @@ bool escapable(QChar ch) {
 
 bool imageLink(const indexer::MarkdownInlineLink &link) {
     if (!link.is_embed || isGeoGebraExtension(link.target)) return false;
-    if (isGeoGebraExtension(link.target)) return false;
     if (!link.is_wikilink) return true;
     const auto extension = link.target.section(u'.', -1).toLower();
     return extension == u"png" || extension == u"jpg" || extension == u"jpeg" ||

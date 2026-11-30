@@ -111,7 +111,7 @@ QRectF LivePreview::imageRect(int index) const {
             bounds.top() + line.y() + line.ascent() - image.size.height() - verticalScrollBar()->value(),
             image.size.width(), image.size.height()};
 }
-void LivePreview::mousePressEvent(QMouseEvent *event) {
+bool LivePreview::handleImageMousePress(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) {
         for (int i = 0; i < m_map.images.size(); ++i) {
             if (!imageRect(i).contains(event->position())) continue;
@@ -122,14 +122,13 @@ void LivePreview::mousePressEvent(QMouseEvent *event) {
             cancelTableDrag();
             refreshImageTools();
             event->accept();
-            return;
+            return true;
         }
         cancelImageResize();
         m_selectedImage = -1;
         refreshImageTools();
     }
-    VaultPreviewBrowser::mousePressEvent(event);
-    refreshImageTools();
+    return false;
 }
 void LivePreview::setupImageTools() {
     m_imageCover = new QWidget(viewport());

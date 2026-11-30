@@ -342,8 +342,9 @@ void MarkdownEditor::insertFromMimeData(const QMimeData *data) {
     if (ui::hasImageInput(data)) {
         const auto cursor = textCursor();
         emit imageInputRequested(data, cursor.selectionStart(), cursor.selectionEnd());
-    } else {
-    if (!isReadOnly() && data && data->hasText()) {
+        return;
+    }
+    if (data && data->hasText()) {
         const QTextCursor cursor = textCursor();
         if (const auto wrapped = core::tryWrapPastedFormula(
                 data->text(), toPlainText(), cursor.selectionStart(), cursor.selectionEnd())) {
@@ -354,7 +355,6 @@ void MarkdownEditor::insertFromMimeData(const QMimeData *data) {
         }
     }
     QPlainTextEdit::insertFromMimeData(data);
-    }
 }
 void MarkdownEditor::dropEvent(QDropEvent *event) {
     if (isReadOnly()) { event->ignore(); return; }

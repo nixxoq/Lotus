@@ -379,6 +379,7 @@ std::optional<QPair<qsizetype, qsizetype>> LivePreview::formulaRangeAtViewportPo
 }
 
 void LivePreview::mousePressEvent(QMouseEvent *event) {
+    if (handleImageMousePress(event)) return;
     if (event->button() == Qt::LeftButton && !isReadOnly() && !m_composing) {
         const int maxDist = qMax(8, QApplication::startDragDistance());
         const bool withinInterval = m_clickTimer.isValid() && m_clickTimer.elapsed() <= QApplication::doubleClickInterval();
@@ -417,6 +418,7 @@ void LivePreview::mousePressEvent(QMouseEvent *event) {
         }
     }
     VaultPreviewBrowser::mousePressEvent(event);
+    refreshImageTools();
 }
 
 void LivePreview::mouseDoubleClickEvent(QMouseEvent *event) {

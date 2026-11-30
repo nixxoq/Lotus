@@ -17,6 +17,27 @@ class TestPreview : public QObject {
     Q_OBJECT
 
 private slots:
+    void imagesAndGeoGebraAttachmentsRemainSeparate() {
+        const QString source = QStringLiteral("![photo|80x40](assets/photo.png)\n\n"
+            "![Wave](assets/wave.ggb)\n\n![[assets/circle.ggb|3d]]\n");
+        QTextDocument document;
+        core::MarkdownRenderOptions options;
+        int imageRequests = 0;
+        options.imageResource = [&](const QUrl &url) {
+            ++imageRequests;
+            if (!url.toString().endsWith(u"photo.png")) return QImage{};
+            QImage image(160, 80, QImage::Format_RGB32);
+            image.fill(Qt::green);
+            return image;
+        };
+        const auto map = core::MarkdownRenderer::renderDocument(document, source, -1, options);
+        QCOMPARE(imageRequests, 1);
+        QCOMPARE(map.images.size(), 1);
+        QCOMPARE(map.images.first().size, QSizeF(80, 40));
+        QCOMPARE(map.geogebraBlocks.size(), 2);
+        QCOMPARE(map.geogebraBlocks[0].attachmentTarget, QStringLiteral("assets/wave.ggb"));
+        QCOMPARE(map.geogebraBlocks[1].attachmentTarget, QStringLiteral("assets/circle.ggb"));
+    }
     void highlightStaysRenderedAtTheCaret_data() {
         QTest::addColumn<QString>("open");
         QTest::addColumn<QString>("close");

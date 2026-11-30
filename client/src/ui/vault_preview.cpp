@@ -279,7 +279,6 @@ void VaultPreviewBrowser::showEvent(QShowEvent *event) {
 void VaultPreviewBrowser::hideEvent(QHideEvent *event) {
     QTextBrowser::hideEvent(event);
     for (auto *widget : std::as_const(m_geogebraWidgets)) widget->hide();
-
 }
 
 int VaultPreviewBrowser::imageLayoutWidth() const {
