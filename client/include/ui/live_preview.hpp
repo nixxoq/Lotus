@@ -56,7 +56,6 @@ protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
-    void mousePressEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
@@ -70,6 +69,7 @@ protected:
 private:
     std::optional<QPair<qsizetype, qsizetype>> formulaRangeAtViewportPos(const QPoint &pos) const;
     void setupImageTools();
+    bool handleImageMousePress(QMouseEvent *event);
     void refreshImageTools();
     void updateImageSelection();
     void cancelImageResize();
