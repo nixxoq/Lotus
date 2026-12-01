@@ -47,7 +47,7 @@ static QString parseObsidianHotkey(const QJsonArray &bindings) {
 MigrationReport ObsidianMigration::migrate(const QString &vault_root, bool overwrite_existing) {
     MigrationReport report;
     report.source_path = vault_root + QStringLiteral("/.obsidian");
-    report.target_path = vault_root + QStringLiteral("/.kb/settings.json");
+    report.target_path = vault_root + QStringLiteral("/.lotus/settings.json");
 
     QDir obs_dir(report.source_path);
     if (!obs_dir.exists()) {
@@ -59,7 +59,7 @@ MigrationReport ObsidianMigration::migrate(const QString &vault_root, bool overw
     // Check if target settings already exists
     if (QFile::exists(report.target_path) && !overwrite_existing) {
         report.success = false;
-        report.warnings.append(QStringLiteral("Target .kb/settings.json already exists and overwrite is disabled."));
+        report.warnings.append(QStringLiteral("Target .lotus/settings.json already exists and overwrite is disabled."));
         return report;
     }
 
@@ -170,10 +170,10 @@ MigrationReport ObsidianMigration::migrate(const QString &vault_root, bool overw
     }
     root_obj[QStringLiteral("active_features")] = features_obj;
 
-    // Write output to .kb/settings.json atomically
-    QDir kb_dir(vault_root + QStringLiteral("/.kb"));
-    if (!kb_dir.exists()) {
-        kb_dir.mkpath(QStringLiteral("."));
+    // Write output to .lotus/settings.json atomically
+    QDir lotus_dir(vault_root + QStringLiteral("/.lotus"));
+    if (!lotus_dir.exists()) {
+        lotus_dir.mkpath(QStringLiteral("."));
     }
 
     QJsonDocument out_doc(root_obj);
@@ -182,7 +182,7 @@ MigrationReport ObsidianMigration::migrate(const QString &vault_root, bool overw
     SaveResult save_res = AtomicFile::writeAtomic(report.target_path, out_bytes);
     if (!save_res.success) {
         report.success = false;
-        report.warnings.append(QStringLiteral("Failed to write .kb/settings.json: ") + save_res.error_message);
+        report.warnings.append(QStringLiteral("Failed to write .lotus/settings.json: ") + save_res.error_message);
         return report;
     }
 

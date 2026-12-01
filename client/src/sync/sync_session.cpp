@@ -11,7 +11,7 @@
 #include <QUuid>
 #include <algorithm>
 
-namespace kb_sync {
+namespace lotus_sync {
 
 SyncSession::SyncSession(ChangeQueue &queue, std::shared_ptr<HttpSyncTransport> transport,
                          const QString &root, QString vault_id, bool read_only)
@@ -132,7 +132,7 @@ bool projectRenameLinks(ChangeQueue &queue, const core::Vault &vault, QString *e
         const auto baseline = queue.getDocumentFileHash(document->local_id);
         if (!queue.lastError().isEmpty()) return fail(queue.lastError());
         const auto saved = core::AtomicFile::writeAtomicPreserving(path, replacement,
-            QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")), baseline);
+            QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")), baseline);
         if (!saved.success) return fail(saved.error_message);
         if (!queue.setDocumentFileHash(document->local_id, digest(replacement))
             || !queue.completeRenameLinkProjection(update.move_id, update.document_id)) return fail(queue.lastError());
@@ -270,7 +270,7 @@ bool SyncSession::associateExternalMove(ChangeQueue &queue, const core::Vault &v
     LocalDocument record;
     if (!resolutionDocument(queue, vault, local_id, &record, error)) return false;
     const auto recovered = core::AtomicFile::recoverPendingWrites(vault.rootPath(),
-        QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")));
+        QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")));
     if (!recovered.success) { if (error) *error = recovered.error_message; return false; }
     QString selected, path;
     if (!resolutionDestination(queue, vault, destination, &selected, &path, error)) return false;
@@ -373,7 +373,7 @@ bool SyncSession::restoreMissingDocument(ChangeQueue &queue, const core::Vault &
             return false;
         }
         const auto restored = core::AtomicFile::writeAtomicPreserving(path, replacement,
-            QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")), {}, false);
+            QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")), {}, false);
         if (!restored.success) { if (error) *error = restored.error_message; return false; }
         if (queue.setDocumentFileHash(local_id, digest(replacement))) return true;
         if (error) *error = queue.lastError();
@@ -390,7 +390,7 @@ bool SyncSession::recoverLocalMetadata(ChangeQueue &queue, const core::Vault &va
     if (blocked_external_moves) blocked_external_moves->clear();
     const auto fail = [&](const QString &message) { if (error) *error = message; return false; };
     const auto recovered = core::AtomicFile::recoverPendingWrites(vault.rootPath(),
-        QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")));
+        QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")));
     if (!recovered.success) return fail(recovered.error_message);
     const auto moves = queue.pendingDocumentMoves();
     if (!queue.lastError().isEmpty()) return fail(queue.lastError());
@@ -404,7 +404,7 @@ bool SyncSession::recoverLocalMetadata(ChangeQueue &queue, const core::Vault &va
         if (source_exists) {
             if (destination_exists) return fail(QStringLiteral("Pending move destination is occupied; both files are preserved: %1").arg(move.destination_path));
             const auto result = core::AtomicFile::movePreserving(source, destination, vault.rootPath(),
-                QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")));
+                QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")));
             if (!result.success) return fail(result.error_message);
         } else if (destination_exists) {
             QByteArray bytes;
@@ -504,7 +504,7 @@ bool SyncSession::prepareLocalDocuments(ChangeQueue &queue, const core::Vault &v
                     QString destination;
                     if (!vault.resolvePath(conflictPath(untracked), &destination, &path_error)) return fail(path_error);
                     const auto preserved = core::AtomicFile::movePreserving(path, destination, vault.rootPath(),
-                        QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")));
+                        QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")));
                     if (!preserved.success) return fail(preserved.error_message);
                 }
                 continue;
@@ -653,7 +653,7 @@ bool SyncSession::reconcile(const QString &token, Documents &documents, QStringL
             if (!info.deleted) paths.insert(normalized);
             remote.insert(info.document_id, info);
         }
-        const auto recovery_dir = QDir(m_vault.rootPath()).filePath(QStringLiteral(".kb/recovery"));
+        const auto recovery_dir = QDir(m_vault.rootPath()).filePath(QStringLiteral(".lotus/recovery"));
         const auto move = [&](const LocalDocument &record, const QString &destination) {
             QString from, to;
             if (!m_vault.resolvePath(record.relative_path, &from, &error)
@@ -811,7 +811,7 @@ bool SyncSession::reconcile(const QString &token, Documents &documents, QStringL
                 const auto occupant = m_queue.document(occupant_id);
                 if (!m_queue.lastError().isEmpty()) return fail(m_queue.lastError());
                 if (!occupant || !occupant->deleted || !occupant->remote_deleted) continue;
-                if (!m_queue.updateDocumentMetadata(occupant_id, QStringLiteral(".kb/deleted/%1.md").arg(occupant_id),
+                if (!m_queue.updateDocumentMetadata(occupant_id, QStringLiteral(".lotus/deleted/%1.md").arg(occupant_id),
                                                     true, occupant->server_version)) return fail(m_queue.lastError());
             }
             bool existing_file = false;
@@ -867,4 +867,4 @@ bool SyncSession::reconcile(const QString &token, Documents &documents, QStringL
     }
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

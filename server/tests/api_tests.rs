@@ -2,15 +2,15 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use base64::Engine;
 use http_body_util::BodyExt;
-use kb_server::api::models::{
+use lotus_server::api::models::{
     AddMemberRequest, AuthResponse, DeviceResponse, HealthResponse, LoginRequest,
     RegisterDeviceRequest, RegisterRequest, SyncPullResponse, SyncPushRequest,
     UpsertDocumentRequest, VaultResponse,
 };
-use kb_server::api::{AppState, create_router};
-use kb_server::config::ServerConfig;
-use kb_server::crypto::device::{generate_test_keypair, sign_message};
-use kb_server::db::Database;
+use lotus_server::api::{AppState, create_router};
+use lotus_server::config::ServerConfig;
+use lotus_server::crypto::device::{generate_test_keypair, sign_message};
+use lotus_server::db::Database;
 use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -178,7 +178,7 @@ async fn test_device_registration_with_ed25519_signatures() {
         .await
         .unwrap();
     assert_eq!(challenge_resp.status(), StatusCode::CREATED);
-    let ch_data: kb_server::api::models::DeviceChallengeResponse = serde_json::from_slice(
+    let ch_data: lotus_server::api::models::DeviceChallengeResponse = serde_json::from_slice(
         &challenge_resp
             .into_body()
             .collect()
@@ -246,7 +246,7 @@ async fn test_device_registration_with_ed25519_signatures() {
         )
         .await
         .unwrap();
-    let ch2_data: kb_server::api::models::DeviceChallengeResponse = serde_json::from_slice(
+    let ch2_data: lotus_server::api::models::DeviceChallengeResponse = serde_json::from_slice(
         &challenge2_resp
             .into_body()
             .collect()
@@ -369,7 +369,7 @@ async fn test_vault_and_crdt_delta_sync_flow() {
 
     // Create document in vault
     let doc_id = Uuid::new_v4();
-    let doc_req = kb_server::api::models::UpsertDocumentRequest {
+    let doc_req = lotus_server::api::models::UpsertDocumentRequest {
         id: Some(doc_id),
         path: "Guides/Architecture.md".to_string(),
         clock_vector_base64: None,
@@ -983,7 +983,7 @@ async fn test_api_auth_rate_limiting() {
 
 #[tokio::test]
 async fn test_rate_limiter_memory_bounded_and_cleanup() {
-    let limiter = kb_server::api::rate_limit::AuthRateLimiter::new(5, 10, 1, 20);
+    let limiter = lotus_server::api::rate_limit::AuthRateLimiter::new(5, 10, 1, 20);
 
     // Populate with 25 distinct keys (exceeding max_entries = 20)
     for i in 0..25 {
@@ -1022,27 +1022,27 @@ fn test_server_config_environment_validation() {
 
     // 1. Missing secret
     unsafe {
-        std::env::remove_var("KB_JWT_SECRET");
+        std::env::remove_var("LOTUS_JWT_SECRET");
     }
     let res_missing = ServerConfig::from_env();
     assert!(
         res_missing.is_err(),
-        "ServerConfig::from_env must fail if KB_JWT_SECRET is unset"
+        "ServerConfig::from_env must fail if LOTUS_JWT_SECRET is unset"
     );
 
     // 2. Too short secret (< 32 bytes)
     unsafe {
-        std::env::set_var("KB_JWT_SECRET", "short_secret_under_32_bytes");
+        std::env::set_var("LOTUS_JWT_SECRET", "short_secret_under_32_bytes");
     }
     let res_short = ServerConfig::from_env();
     assert!(
         res_short.is_err(),
-        "ServerConfig::from_env must fail if KB_JWT_SECRET is shorter than 32 bytes"
+        "ServerConfig::from_env must fail if LOTUS_JWT_SECRET is shorter than 32 bytes"
     );
 
     // 3. Low entropy: all identical bytes (length 32 but no entropy)
     unsafe {
-        std::env::set_var("KB_JWT_SECRET", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        std::env::set_var("LOTUS_JWT_SECRET", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     }
     let res_low_entropy = ServerConfig::from_env();
     assert!(
@@ -1053,7 +1053,7 @@ fn test_server_config_environment_validation() {
     // 4. Insecure placeholder phrase
     unsafe {
         std::env::set_var(
-            "KB_JWT_SECRET",
+            "LOTUS_JWT_SECRET",
             "changeme_this_is_an_insecure_default_secret_12345",
         );
     }
@@ -1066,7 +1066,7 @@ fn test_server_config_environment_validation() {
     // 5. Valid production secret (>= 32 bytes with high entropy)
     unsafe {
         std::env::set_var(
-            "KB_JWT_SECRET",
+            "LOTUS_JWT_SECRET",
             "8f49a2c3b8e7104d5e9a2f6b3c1d8e7a0f4b8c2e6d1a9f3b5c7e0d2a4f8b6c1e",
         );
     }
@@ -1078,14 +1078,14 @@ fn test_server_config_environment_validation() {
 
     // Clean up
     unsafe {
-        std::env::remove_var("KB_JWT_SECRET");
+        std::env::remove_var("LOTUS_JWT_SECRET");
     }
 }
 
 #[tokio::test]
 async fn test_client_ip_resolution_and_spoofing_protection() {
     use axum::http::HeaderMap;
-    use kb_server::api::handlers_auth::resolve_client_ip;
+    use lotus_server::api::handlers_auth::resolve_client_ip;
     use std::net::IpAddr;
 
     let direct_peer: IpAddr = "203.0.113.10".parse().unwrap();
@@ -1298,7 +1298,7 @@ async fn test_username_length_bounding_and_rejection() {
     );
 
     // 3. Direct rate limiter rejects username > 64 characters without allocating tracking key
-    use kb_server::api::rate_limit::AuthRateLimiter;
+    use lotus_server::api::rate_limit::AuthRateLimiter;
     let limiter = AuthRateLimiter::standard();
     let err = limiter.check_and_record_auth(&long_username, Some("127.0.0.1"));
     assert!(
@@ -1314,7 +1314,7 @@ async fn test_username_length_bounding_and_rejection() {
 
 #[tokio::test]
 async fn test_high_cardinality_rate_limit_eviction_resistance() {
-    use kb_server::api::rate_limit::AuthRateLimiter;
+    use lotus_server::api::rate_limit::AuthRateLimiter;
 
     // Capacity cap: 50 entries, account limit: 5 attempts
     let limiter = AuthRateLimiter::new(5, 50, 60, 50);
@@ -1357,14 +1357,14 @@ async fn test_trusted_proxies_environment_configuration() {
 
     unsafe {
         std::env::set_var(
-            "KB_JWT_SECRET",
+            "LOTUS_JWT_SECRET",
             "8f49a2c3b8e7104d5e9a2f6b3c1d8e7a0f4b8c2e6d1a9f3b5c7e0d2a4f8b6c1e",
         );
     }
 
-    // 1. Unset KB_TRUSTED_PROXIES defaults to empty
+    // 1. Unset LOTUS_TRUSTED_PROXIES defaults to empty
     unsafe {
-        std::env::remove_var("KB_TRUSTED_PROXIES");
+        std::env::remove_var("LOTUS_TRUSTED_PROXIES");
     }
     let cfg = ServerConfig::from_env().unwrap();
     assert!(
@@ -1372,19 +1372,19 @@ async fn test_trusted_proxies_environment_configuration() {
         "Default trusted_proxies must be empty"
     );
 
-    // 2. Invalid IP address in KB_TRUSTED_PROXIES causes failure
+    // 2. Invalid IP address in LOTUS_TRUSTED_PROXIES causes failure
     unsafe {
-        std::env::set_var("KB_TRUSTED_PROXIES", "127.0.0.1,not_a_valid_ip");
+        std::env::set_var("LOTUS_TRUSTED_PROXIES", "127.0.0.1,not_a_valid_ip");
     }
     let cfg_invalid = ServerConfig::from_env();
     assert!(
         cfg_invalid.is_err(),
-        "Invalid IP in KB_TRUSTED_PROXIES must fail configuration"
+        "Invalid IP in LOTUS_TRUSTED_PROXIES must fail configuration"
     );
 
     // 3. Valid comma-separated list of IPv4 and IPv6 addresses
     unsafe {
-        std::env::set_var("KB_TRUSTED_PROXIES", "127.0.0.1, 10.0.0.1, ::1");
+        std::env::set_var("LOTUS_TRUSTED_PROXIES", "127.0.0.1, 10.0.0.1, ::1");
     }
     let cfg_valid = ServerConfig::from_env().unwrap();
     assert_eq!(cfg_valid.trusted_proxies.len(), 3);
@@ -1403,7 +1403,7 @@ async fn test_trusted_proxies_environment_configuration() {
 
     // Clean up
     unsafe {
-        std::env::remove_var("KB_JWT_SECRET");
-        std::env::remove_var("KB_TRUSTED_PROXIES");
+        std::env::remove_var("LOTUS_JWT_SECRET");
+        std::env::remove_var("LOTUS_TRUSTED_PROXIES");
     }
 }

@@ -13,7 +13,7 @@
 
 class QSqlQuery;
 
-namespace kb_sync {
+namespace lotus_sync {
 
 enum class ChangeStatus {
     Pending,
@@ -203,4 +203,4 @@ private:
     mutable std::mutex m_mutex;
 };
 
-} // namespace kb_sync
+} // namespace lotus_sync

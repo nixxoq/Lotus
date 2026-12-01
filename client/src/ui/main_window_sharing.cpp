@@ -48,7 +48,7 @@
 namespace ui {
 namespace {
 
-using Http = kb_sync::HttpSyncTransport;
+using Http = lotus_sync::HttpSyncTransport;
 
 template <typename Call>
 auto serverCall(QWidget *parent, Call call) {
@@ -98,6 +98,12 @@ QString validateEmptyFolder(QWidget *parent, const QString &path) {
         overlapsPersonalStorage(canonical)) {
         QMessageBox::warning(parent, QObject::tr("Choose local folder"),
                              QObject::tr("Choose a writable folder outside the personal copy storage."));
+        return {};
+    }
+    core::Vault candidate(canonical);
+    QString legacyError;
+    if (!candidate.checkLegacyMetadata(&legacyError)) {
+        QMessageBox::warning(parent, QObject::tr("Choose local folder"), legacyError);
         return {};
     }
     if (!QDir(canonical).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
@@ -153,8 +159,9 @@ void MainWindow::joinSharedVault(const QString &supplied) {
 }
 
 void MainWindow::connectVaultAccount(const QString &link) {
+
     const bool joining = !link.isEmpty();
-    const auto invitation = joining ? kb_sync::parseInviteLink(link) : std::nullopt;
+    const auto invitation = joining ? lotus_sync::parseInviteLink(link) : std::nullopt;
     if (joining && !invitation) {
         QMessageBox::warning(this, tr("Join shared vault"), tr("Invalid or insecure invite link."));
         return;
@@ -196,7 +203,7 @@ void MainWindow::connectVaultAccount(const QString &link) {
     std::optional<QUrl> origin;
     Http::AuthResult auth;
     while (login.exec() == QDialog::Accepted) {
-        origin = kb_sync::sharingOrigin(QUrl(url->text().trimmed(), QUrl::StrictMode));
+        origin = lotus_sync::sharingOrigin(QUrl(url->text().trimmed(), QUrl::StrictMode));
         const auto username = user->text().trimmed();
         auto secret = password->text();
         password->clear();
@@ -338,7 +345,14 @@ void MainWindow::connectVaultAccount(const QString &link) {
             if (!ok || name.isEmpty()) return;
             if (m_vault.isOpen() && m_server_vault_id.isEmpty()) folder = m_vault.rootPath();
             else folder = QFileDialog::getExistingDirectory(this, tr("Choose local vault folder"));
-            if (folder.isEmpty() || !maybeSaveAll()) return;
+            if (folder.isEmpty()) return;
+            core::Vault candidate(folder);
+            QString legacyError;
+            if (!candidate.checkLegacyMetadata(&legacyError)) {
+                QMessageBox::warning(this, tr("Choose local folder"), legacyError);
+                return;
+            }
+            if (!maybeSaveAll()) return;
             if (folder != m_vault.rootPath()) {
                 if (!openVault(folder)) return;
                 folder = m_vault.rootPath();
@@ -355,7 +369,7 @@ void MainWindow::connectVaultAccount(const QString &link) {
             vault = {created.vault_id, name, QStringLiteral("owner")};
         } else if (selection == QDialog::Accepted && list->currentRow() >= 0) {
             vault = accessible.vaults[list->currentRow()];
-            if (vault.id == m_server_vault_id && kb_sync::sharingOrigin(m_server_url) == origin &&
+            if (vault.id == m_server_vault_id && lotus_sync::sharingOrigin(m_server_url) == origin &&
                 (m_account_id.isEmpty() || m_account_id == auth.user_id) &&
                 (vault.role != u"viewer" || viewerVault() || m_change_queue.pendingCount() == 0)) {
                 folder = m_vault.rootPath();
@@ -368,7 +382,7 @@ void MainWindow::connectVaultAccount(const QString &link) {
     if (!configureSync(*origin, auth.token, vault.id, auth.user_id, vault.role, vault.name)) return;
     triggerSync();
     const auto saved = serverCall(this, [&] {
-        return kb_sync::CredentialStore::store(origin->toString(), vault.id, auth.token, auth.user_id);
+        return lotus_sync::CredentialStore::store(origin->toString(), vault.id, auth.token, auth.user_id);
     });
     if (!saved) statusBar()->showMessage(tr("Connected for this session. System credential storage is unavailable."), 8000);
 }
@@ -670,7 +684,7 @@ void MainWindow::showSharing() {
         const auto result = send("POST", "/invites", body);
         const auto entry = result.data.object();
         const auto link = entry.value("url").toString();
-        if (result.status != 201 || !kb_sync::parseInviteLink(link)) {
+        if (result.status != 201 || !lotus_sync::parseInviteLink(link)) {
             QMessageBox::warning(&dialog, tr("Create invitation"), failure(result));
             return;
         }
@@ -727,7 +741,7 @@ void MainWindow::editPersonalCopy() {
             return;
         }
         const auto saved = core::AtomicFile::writeAtomicPreserving(path, bytes,
-            QDir(localRoot).filePath(".kb/recovery"), {}, false);
+            QDir(localRoot).filePath(".lotus/recovery"), {}, false);
         if (!saved.success) {
             QMessageBox::warning(this, tr("Personal copy"), saved.error_message);
             return;

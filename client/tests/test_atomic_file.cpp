@@ -114,8 +114,29 @@ extern "C" ssize_t __wrap_write(int fd, const void *data, size_t size) {
 class TestAtomicFile : public QObject {
     Q_OBJECT
 private slots:
+    void bothMetadataNamespacesStayPrivate() {
+        QTemporaryDir root;
+        QVERIFY(writeFile(root.filePath("note.md"), "visible"));
+        const QStringList names{QStringLiteral(".lotus"), QStringLiteral(".") + QStringLiteral("kb"), QStringLiteral(".obsidian")};
+        for (const auto &name : names) {
+            QVERIFY(QDir().mkpath(root.filePath("nested/" + name)));
+            QVERIFY(writeFile(root.filePath("nested/" + name + "/private.md"), "private note"));
+            QVERIFY(writeFile(root.filePath("nested/" + name + "/private.bin"), "private attachment"));
+        }
+        core::Vault vault(root.path());
+        QCOMPARE(vault.scanMarkdownFiles(), QStringList{"note.md"});
+        QVERIFY(vault.scanAttachmentFiles().isEmpty());
+        for (const auto &name : names) {
+            QString resolved;
+            QVERIFY(!vault.resolvePath("nested/" + name + "/private.md", &resolved));
+            core::Vault nested(root.filePath("nested/" + name));
+            QString error;
+            QVERIFY(!nested.checkLegacyMetadata(&error));
+            QVERIFY(!error.isEmpty());
+        }
+    }
     void publicationOnSelectedFilesystem() {
-        QTemporaryDir root(QDir(qEnvironmentVariable("KB_TEST_FILESYSTEM_ROOT", QDir::tempPath())).filePath("kb-publish-XXXXXX"));
+        QTemporaryDir root(QDir(qEnvironmentVariable("LOTUS_TEST_FILESYSTEM_ROOT", QDir::tempPath())).filePath("lotus-publish-XXXXXX"));
         QVERIFY(root.isValid());
         const auto target = root.filePath("assets/image.png"), recovery = root.filePath("recovery");
         const auto saved = core::AtomicFile::writeAtomicPreserving(target, "image bytes", recovery, {}, false);
@@ -227,7 +248,7 @@ private slots:
     void attachmentImportStreamsAndNeverOverwrites() {
         QTemporaryDir root, outside;
         const auto source = outside.filePath("source.bin"), destination = root.filePath("assets/import.bin");
-        const auto recovery = root.filePath(".kb/recovery");
+        const auto recovery = root.filePath(".lotus/recovery");
         QByteArray bytes(2 * 1024 * 1024 + 31, Qt::Uninitialized);
         for (qsizetype i = 0; i < bytes.size(); ++i) bytes[i] = char(i % 251);
         QVERIFY(writeFile(source, bytes));
@@ -238,13 +259,13 @@ private slots:
         QVERIFY(writeFile(source, "changed source"));
         QVERIFY(!core::AtomicFile::importFile(source, destination, root.path(), recovery).success);
         QCOMPARE(readFile(destination), bytes);
-        for (const auto &metadata : {".obsidian", "nested/.kb/file.bin", ".kb/private.bin"})
+        for (const auto &metadata : {".obsidian", "nested/.lotus/file.bin", ".lotus/private.bin"})
             QVERIFY(!core::AtomicFile::importFile(source, root.filePath(metadata), root.path(), recovery).success);
     }
     void failedAttachmentImportUsesExistingRecoveryJournal() {
         QTemporaryDir root, outside;
         const auto source = outside.filePath("source.bin"), destination = root.filePath("assets/import.bin");
-        const auto recovery = root.filePath(".kb/recovery");
+        const auto recovery = root.filePath(".lotus/recovery");
         const auto original = QByteArray::fromHex("62696e61727900ff64617461");
         QVERIFY(writeFile(source, original));
         unsupportedRename = true;
@@ -261,7 +282,7 @@ private slots:
         const auto files = retainedFiles(recovery + "/.retained");
         QCOMPARE(files.size(), 1);
         QCOMPARE(readFile(files.first()), original);
-        QVERIFY(!QFileInfo::exists(root.filePath(".kb/attachment-import")));
+        QVERIFY(!QFileInfo::exists(root.filePath(".lotus/attachment-import")));
     }
     void boundedVaultReadRejectsLargeAndLinkedFiles() {
         QTemporaryDir root, outside;
@@ -376,7 +397,7 @@ private slots:
         const auto note = root.filePath("note.md"), recovery = root.filePath("recovery");
         QVERIFY(writeFile(note, "old"));
         QVERIFY(core::AtomicFile::writeAtomicPreserving(note, "current", recovery, {}).success);
-        const auto bundle = QStringLiteral("/dev/shm/kb-archive-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto bundle = QStringLiteral("/dev/shm/lotus-archive-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
         const auto review = core::AtomicFile::reviewArchive(root.path(), recovery, bundle);
         QVERIFY(!review.success);
         QVERIFY(review.error_message.contains("same filesystem"));

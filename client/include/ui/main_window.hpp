@@ -36,7 +36,7 @@ class QFrame;
 class QVBoxLayout;
 class QListWidgetItem;
 
-namespace kb_sync { class LiveChannel; }
+namespace lotus_sync { class LiveChannel; }
 namespace core { struct TableEdit; }
 
 namespace ui {
@@ -66,8 +66,8 @@ public:
                        const QString &account = {}, const QString &role = {}, const QString &vault_name = {});
     void joinSharedVault(const QString &link = {});
     void triggerSync();
-    [[nodiscard]] kb_sync::SyncWorker* syncWorker() const { return m_sync_worker.get(); }
-    [[nodiscard]] kb_sync::ChangeQueue& changeQueue() { return m_change_queue; }
+    [[nodiscard]] lotus_sync::SyncWorker* syncWorker() const { return m_sync_worker.get(); }
+    [[nodiscard]] lotus_sync::ChangeQueue& changeQueue() { return m_change_queue; }
     [[nodiscard]] editor::MarkdownEditor* editor() const;
     bool splitEditor(Qt::Orientation orientation);
     bool closeCurrentTab();
@@ -119,7 +119,7 @@ private slots:
 private:
     struct DocumentSession {
         editor::MarkdownEditor *owner{};
-        std::shared_ptr<kb_sync::SynchronizedDocument> replica;
+        std::shared_ptr<lotus_sync::SynchronizedDocument> replica;
         QString id;
         bool pending{false};
         bool local_edits{false};
@@ -169,7 +169,7 @@ private:
     void loadAutosaveSetting();
     bool finishHistoryRecovery();
     core::SaveResult saveDocumentRevision(const std::shared_ptr<DocumentSession> &session,
-                                          const kb_sync::LocalDocument &document, const QByteArray &bytes);
+                                          const lotus_sync::LocalDocument &document, const QByteArray &bytes);
     QTabWidget *createEditorGroup();
     QTabWidget *splitGroup(Qt::Orientation orientation);
     bool openNoteView(const QString &file_path, bool new_tab);
@@ -260,7 +260,7 @@ private:
     bool recoverPendingPathChanges(QString *error);
     bool prepareLocalSync();
     bool saveRecoveredEditor();
-    bool materializeDocumentCheckpoint(const kb_sync::LocalDocument &document);
+    bool materializeDocumentCheckpoint(const lotus_sync::LocalDocument &document);
     void showPersistenceError(const QString &message);
     void showProjectionError(const QString &message);
     void clearResolvedProjectionError();
@@ -281,8 +281,8 @@ private:
 
     core::Vault m_vault{};
     indexer::Database m_index_db{};
-    kb_sync::ChangeQueue m_change_queue{};
-    QMap<QString, std::shared_ptr<kb_sync::SynchronizedDocument>> m_open_docs;
+    lotus_sync::ChangeQueue m_change_queue{};
+    QMap<QString, std::shared_ptr<lotus_sync::SynchronizedDocument>> m_open_docs;
     QSet<QString> m_failed_checkpoint_projections;
     QSet<QString> m_failed_index_removals;
     plugin::PluginManager m_plugin_manager;
@@ -321,7 +321,7 @@ private:
     QLabel *m_live_status{};
     QString m_live_connection_status;
     QHash<QString, QString> m_live_documents;
-    std::unique_ptr<kb_sync::LiveChannel> m_live;
+    std::unique_ptr<lotus_sync::LiveChannel> m_live;
     struct PeerAnchor { QString name; QByteArray anchor, head; qint64 expires; };
     QHash<QString, QHash<QString, PeerAnchor>> m_peers;
     QTimer *m_presence_debounce{};
@@ -346,8 +346,8 @@ private:
     QLabel *m_cursor_label{nullptr};
     QLabel *m_warning_banner{nullptr};
 
-    std::shared_ptr<kb_sync::HttpSyncTransport> m_sync_transport;
-    std::unique_ptr<kb_sync::SyncWorker> m_sync_worker;
+    std::shared_ptr<lotus_sync::HttpSyncTransport> m_sync_transport;
+    std::unique_ptr<lotus_sync::SyncWorker> m_sync_worker;
     QString m_server_vault_id;
     QString m_auth_token;
     QString m_account_id;
@@ -357,7 +357,7 @@ private:
     bool m_removal_in_progress{false};
     bool m_saving_removed_vault{false};
     QString m_sync_error;
-    QList<kb_sync::AttachmentStatus> m_attachment_statuses;
+    QList<lotus_sync::AttachmentStatus> m_attachment_statuses;
     QUrl m_server_url;
     bool m_is_applying_remote_update{false};
     QString m_local_vault_id;

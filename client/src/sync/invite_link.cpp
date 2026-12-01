@@ -4,7 +4,7 @@
 #include <QRegularExpression>
 #include <QUrlQuery>
 
-namespace kb_sync {
+namespace lotus_sync {
 
 std::optional<QUrl> sharingOrigin(const QUrl &url) {
     if (!url.isValid() || url.host().isEmpty() || url.authority().contains(u'@') || url.hasQuery() ||
@@ -24,7 +24,7 @@ std::optional<InviteLink> parseInviteLink(const QString &text) {
     static const QRegularExpression opaque(QStringLiteral("\\A[A-Za-z0-9_-]{43}\\z"));
     if (!url.isValid() || !opaque.match(token).hasMatch()) return std::nullopt;
     std::optional<QUrl> origin;
-    if (url.scheme() == u"localfirstkb") {
+    if (url.scheme() == u"lotus") {
         const auto args = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
         if (url.authority() != u"join" || !url.path().isEmpty() || args.size() != 1 || args.first().first != u"server")
             return std::nullopt;
@@ -36,4 +36,4 @@ std::optional<InviteLink> parseInviteLink(const QString &text) {
     return InviteLink{*origin, token};
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

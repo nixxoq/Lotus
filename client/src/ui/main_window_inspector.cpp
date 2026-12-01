@@ -257,7 +257,7 @@ void MainWindow::refreshNoteInspector() {
     const auto metadata = indexer::MarkdownParser::parse(owner->toPlainText(), name);
     auto names = metadata.aliases;
     names << name << metadata.title;
-    m_inspector_references->request(m_vault.rootPath() + QStringLiteral("/.kb/index.db"),
+    m_inspector_references->request(m_vault.rootPath() + QStringLiteral("/.lotus/index.db"),
                                    path, names, buffers, m_backlinks, m_mentions);
 }
 

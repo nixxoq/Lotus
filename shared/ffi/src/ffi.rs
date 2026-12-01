@@ -1,21 +1,19 @@
 use crate::awareness::CoreAwareness;
 use crate::document::CoreDocument;
-use crate::error::{
-    CoreEngineError, CoreEngineErrorCode, catch_ffi, copy_c_string, get_last_error,
-};
+use crate::error::{LotusCoreError, LotusCoreErrorCode, catch_ffi, copy_c_string, get_last_error};
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
-pub const CORE_ENGINE_ABI_VERSION: u32 = 0x00010000;
+pub const LOTUS_CORE_ABI_VERSION: u32 = 0x00010000;
 
 #[repr(C)]
-pub struct CoreEngineByteBuffer {
+pub struct LotusCoreByteBuffer {
     pub data: *mut u8,
     pub length: usize,
     pub capacity: usize,
 }
 
-impl CoreEngineByteBuffer {
+impl LotusCoreByteBuffer {
     pub const fn empty() -> Self {
         Self {
             data: std::ptr::null_mut(),
@@ -26,13 +24,13 @@ impl CoreEngineByteBuffer {
 }
 
 #[repr(C)]
-pub struct CoreEngineStringBuffer {
+pub struct LotusCoreStringBuffer {
     pub data: *mut c_char,
     pub length: usize,
     pub capacity: usize,
 }
 
-impl CoreEngineStringBuffer {
+impl LotusCoreStringBuffer {
     pub const fn empty() -> Self {
         Self {
             data: std::ptr::null_mut(),
@@ -42,12 +40,12 @@ impl CoreEngineStringBuffer {
     }
 }
 
-pub enum CoreEngineDocumentHandle {}
-pub enum CoreEngineAwarenessHandle {}
+pub enum LotusCoreDocumentHandle {}
+pub enum LotusCoreAwarenessHandle {}
 
-fn to_c_error(result: Result<(), CoreEngineErrorCode>) -> CoreEngineErrorCode {
+fn to_c_error(result: Result<(), LotusCoreErrorCode>) -> LotusCoreErrorCode {
     match result {
-        Ok(()) => CoreEngineErrorCode::Ok,
+        Ok(()) => LotusCoreErrorCode::Ok,
         Err(e) => e,
     }
 }
@@ -55,34 +53,34 @@ fn to_c_error(result: Result<(), CoreEngineErrorCode>) -> CoreEngineErrorCode {
 unsafe fn parse_c_str_optional(
     ptr: *const c_char,
     default_str: &str,
-) -> Result<&str, CoreEngineError> {
+) -> Result<&str, LotusCoreError> {
     if ptr.is_null() {
         return Ok(default_str);
     }
     // SAFETY: ptr checked non-null.
     let cstr = unsafe { CStr::from_ptr(ptr) };
-    cstr.to_str().map_err(CoreEngineError::from)
+    cstr.to_str().map_err(LotusCoreError::from)
 }
 
 unsafe fn parse_c_str_required<'a>(
     ptr: *const c_char,
     len: usize,
     arg_name: &'static str,
-) -> Result<&'a str, CoreEngineError> {
+) -> Result<&'a str, LotusCoreError> {
     if ptr.is_null() {
-        return Err(CoreEngineError::NullPointer(arg_name));
+        return Err(LotusCoreError::NullPointer(arg_name));
     }
     // SAFETY: ptr is non-null and valid for len bytes.
     let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
-    std::str::from_utf8(slice).map_err(CoreEngineError::from)
+    std::str::from_utf8(slice).map_err(LotusCoreError::from)
 }
 
 fn write_byte_buffer(
     mut vec: Vec<u8>,
-    out_ptr: *mut CoreEngineByteBuffer,
-) -> Result<(), CoreEngineError> {
+    out_ptr: *mut LotusCoreByteBuffer,
+) -> Result<(), LotusCoreError> {
     if out_ptr.is_null() {
-        return Err(CoreEngineError::NullPointer("output byte buffer pointer"));
+        return Err(LotusCoreError::NullPointer("output byte buffer pointer"));
     }
     vec.shrink_to_fit();
     let length = vec.len();
@@ -92,7 +90,7 @@ fn write_byte_buffer(
 
     // SAFETY: out_ptr checked non-null.
     unsafe {
-        *out_ptr = CoreEngineByteBuffer {
+        *out_ptr = LotusCoreByteBuffer {
             data,
             length,
             capacity,
@@ -103,10 +101,10 @@ fn write_byte_buffer(
 
 fn write_string_buffer(
     string: String,
-    out_ptr: *mut CoreEngineStringBuffer,
-) -> Result<(), CoreEngineError> {
+    out_ptr: *mut LotusCoreStringBuffer,
+) -> Result<(), LotusCoreError> {
     if out_ptr.is_null() {
-        return Err(CoreEngineError::NullPointer("output string buffer pointer"));
+        return Err(LotusCoreError::NullPointer("output string buffer pointer"));
     }
     let mut bytes = string.into_bytes();
     let length = bytes.len();
@@ -118,7 +116,7 @@ fn write_string_buffer(
 
     // SAFETY: out_ptr checked non-null.
     unsafe {
-        *out_ptr = CoreEngineStringBuffer {
+        *out_ptr = LotusCoreStringBuffer {
             data,
             length,
             capacity,
@@ -128,30 +126,30 @@ fn write_string_buffer(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn core_engine_abi_version() -> u32 {
-    CORE_ENGINE_ABI_VERSION
+pub extern "C" fn lotus_core_abi_version() -> u32 {
+    LOTUS_CORE_ABI_VERSION
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn core_engine_error_string(code: CoreEngineErrorCode) -> *const c_char {
+pub extern "C" fn lotus_core_error_string(code: LotusCoreErrorCode) -> *const c_char {
     match code {
-        CoreEngineErrorCode::Ok => c"Success".as_ptr(),
-        CoreEngineErrorCode::NullPointer => c"Null pointer argument".as_ptr(),
-        CoreEngineErrorCode::InvalidHandle => c"Invalid or corrupted handle".as_ptr(),
-        CoreEngineErrorCode::InvalidUtf8 => c"Invalid UTF-8 string encoding".as_ptr(),
-        CoreEngineErrorCode::DecodeFailed => c"Binary decode failed".as_ptr(),
-        CoreEngineErrorCode::ApplyFailed => c"CRDT update application failed".as_ptr(),
-        CoreEngineErrorCode::Panic => c"Rust panic intercepted".as_ptr(),
-        CoreEngineErrorCode::BufferTooSmall => c"Destination buffer too small".as_ptr(),
-        CoreEngineErrorCode::InvalidArgument => c"Invalid argument".as_ptr(),
-        CoreEngineErrorCode::Unknown => c"Unknown error".as_ptr(),
+        LotusCoreErrorCode::Ok => c"Success".as_ptr(),
+        LotusCoreErrorCode::NullPointer => c"Null pointer argument".as_ptr(),
+        LotusCoreErrorCode::InvalidHandle => c"Invalid or corrupted handle".as_ptr(),
+        LotusCoreErrorCode::InvalidUtf8 => c"Invalid UTF-8 string encoding".as_ptr(),
+        LotusCoreErrorCode::DecodeFailed => c"Binary decode failed".as_ptr(),
+        LotusCoreErrorCode::ApplyFailed => c"CRDT update application failed".as_ptr(),
+        LotusCoreErrorCode::Panic => c"Rust panic intercepted".as_ptr(),
+        LotusCoreErrorCode::BufferTooSmall => c"Destination buffer too small".as_ptr(),
+        LotusCoreErrorCode::InvalidArgument => c"Invalid argument".as_ptr(),
+        LotusCoreErrorCode::Unknown => c"Unknown error".as_ptr(),
     }
 }
 
 /// # Safety
 /// If `out_buf` is non-null, it must point to writable memory of `buf_len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_last_error_message(
+pub unsafe extern "C" fn lotus_core_last_error_message(
     out_buf: *mut c_char,
     buf_len: usize,
 ) -> usize {
@@ -160,9 +158,9 @@ pub unsafe extern "C" fn core_engine_last_error_message(
 }
 
 /// # Safety
-/// `buf` must be a valid pointer to CoreEngineByteBuffer or null.
+/// `buf` must be a valid pointer to LotusCoreByteBuffer or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_byte_buffer_free(buf: *mut CoreEngineByteBuffer) {
+pub unsafe extern "C" fn lotus_core_byte_buffer_free(buf: *mut LotusCoreByteBuffer) {
     if buf.is_null() {
         return;
     }
@@ -178,9 +176,9 @@ pub unsafe extern "C" fn core_engine_byte_buffer_free(buf: *mut CoreEngineByteBu
 }
 
 /// # Safety
-/// `buf` must be a valid pointer to CoreEngineStringBuffer or null.
+/// `buf` must be a valid pointer to LotusCoreStringBuffer or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_string_buffer_free(buf: *mut CoreEngineStringBuffer) {
+pub unsafe extern "C" fn lotus_core_string_buffer_free(buf: *mut LotusCoreStringBuffer) {
     if buf.is_null() {
         return;
     }
@@ -198,31 +196,31 @@ pub unsafe extern "C" fn core_engine_string_buffer_free(buf: *mut CoreEngineStri
 /// # Safety
 /// `out_handle` must point to writable memory for a pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_create(
+pub unsafe extern "C" fn lotus_core_document_create(
     client_id: u64,
-    out_handle: *mut *mut CoreEngineDocumentHandle,
-) -> CoreEngineErrorCode {
+    out_handle: *mut *mut LotusCoreDocumentHandle,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if out_handle.is_null() {
-            return Err(CoreEngineError::NullPointer("out_handle"));
+            return Err(LotusCoreError::NullPointer("out_handle"));
         }
         let doc = Box::new(CoreDocument::new(if client_id == 0 {
             None
         } else {
             Some(client_id)
         }));
-        let raw = Box::into_raw(doc) as *mut CoreEngineDocumentHandle;
+        let raw = Box::into_raw(doc) as *mut LotusCoreDocumentHandle;
         unsafe { *out_handle = raw };
         Ok(())
     }))
 }
 
 /// # Safety
-/// `handle` must be a pointer returned from `core_engine_document_create` or null.
+/// `handle` must be a pointer returned from `lotus_core_document_create` or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_destroy(
-    handle: *mut CoreEngineDocumentHandle,
-) -> CoreEngineErrorCode {
+pub unsafe extern "C" fn lotus_core_document_destroy(
+    handle: *mut LotusCoreDocumentHandle,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if handle.is_null() {
             return Ok(());
@@ -237,13 +235,13 @@ pub unsafe extern "C" fn core_engine_document_destroy(
 /// # Safety
 /// `handle` and `out_id` must be valid, non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_client_id(
-    handle: *const CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_client_id(
+    handle: *const LotusCoreDocumentHandle,
     out_id: *mut u64,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if out_id.is_null() {
-            return Err(CoreEngineError::NullPointer("out_id"));
+            return Err(LotusCoreError::NullPointer("out_id"));
         }
         let doc = unsafe { CoreDocument::validate(handle as *const CoreDocument)? };
         let cid = doc.client_id();
@@ -255,13 +253,13 @@ pub unsafe extern "C" fn core_engine_document_client_id(
 /// # Safety
 /// `handle` and `chunk` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_insert_text(
-    handle: *mut CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_insert_text(
+    handle: *mut LotusCoreDocumentHandle,
     branch: *const c_char,
     index: u32,
     chunk: *const c_char,
     chunk_len: usize,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let doc = unsafe { CoreDocument::validate_mut(handle as *mut CoreDocument)? };
         let branch_name = unsafe { parse_c_str_optional(branch, "default")? };
@@ -273,12 +271,12 @@ pub unsafe extern "C" fn core_engine_document_insert_text(
 /// # Safety
 /// `handle` must be a valid, active pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_delete_text(
-    handle: *mut CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_delete_text(
+    handle: *mut LotusCoreDocumentHandle,
     branch: *const c_char,
     index: u32,
     len: u32,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let doc = unsafe { CoreDocument::validate_mut(handle as *mut CoreDocument)? };
         let branch_name = unsafe { parse_c_str_optional(branch, "default")? };
@@ -290,14 +288,14 @@ pub unsafe extern "C" fn core_engine_document_delete_text(
 /// `handle` must be active, `branch` must be null or a valid C string, and
 /// `inserted` must be valid for `inserted_len` bytes (null allowed for length zero).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_apply_local_edit(
-    handle: *mut CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_apply_local_edit(
+    handle: *mut LotusCoreDocumentHandle,
     branch: *const c_char,
     index: u32,
     removed: u32,
     inserted: *const c_char,
     inserted_len: usize,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         // SAFETY: The caller provides the document handle and valid input buffers.
         let doc = unsafe { CoreDocument::validate_mut(handle.cast())? };
@@ -312,7 +310,7 @@ pub unsafe extern "C" fn core_engine_document_apply_local_edit(
 }
 
 #[repr(C)]
-pub struct CoreEngineTextEdit {
+pub struct LotusCoreTextEdit {
     pub index: u32,
     pub removed: u32,
     pub inserted: *const c_char,
@@ -324,22 +322,20 @@ pub struct CoreEngineTextEdit {
 /// For a nonzero count, edits must point to that many readable entries with
 /// readable inserted buffers of the declared lengths.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_apply_local_edits(
-    handle: *mut CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_apply_local_edits(
+    handle: *mut LotusCoreDocumentHandle,
     branch: *const c_char,
-    edits: *const CoreEngineTextEdit,
+    edits: *const LotusCoreTextEdit,
     count: usize,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let doc = unsafe { CoreDocument::validate_mut(handle.cast())? };
         let name = unsafe { parse_c_str_optional(branch, "default")? };
         if count == 0 {
             return Ok(());
         }
-        if edits.is_null() || count > isize::MAX as usize / size_of::<CoreEngineTextEdit>() {
-            return Err(CoreEngineError::InvalidArgument(
-                "Invalid edit array".into(),
-            ));
+        if edits.is_null() || count > isize::MAX as usize / size_of::<LotusCoreTextEdit>() {
+            return Err(LotusCoreError::InvalidArgument("Invalid edit array".into()));
         }
         let mut input = Vec::with_capacity(count);
         // SAFETY: The caller supplies an array and buffers valid for this call.
@@ -359,18 +355,18 @@ pub unsafe extern "C" fn core_engine_document_apply_local_edits(
 /// `handle` must be active, `branch` must be null or a valid C string, and
 /// `out_changed` must point to writable memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_local_history_step(
-    handle: *mut CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_local_history_step(
+    handle: *mut LotusCoreDocumentHandle,
     branch: *const c_char,
     redo: u8,
     out_changed: *mut u8,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if out_changed.is_null() {
-            return Err(CoreEngineError::NullPointer("out_changed"));
+            return Err(LotusCoreError::NullPointer("out_changed"));
         }
         if redo > 1 {
-            return Err(CoreEngineError::InvalidArgument(
+            return Err(LotusCoreError::InvalidArgument(
                 "Invalid redo flag".to_string(),
             ));
         }
@@ -386,16 +382,16 @@ pub unsafe extern "C" fn core_engine_document_local_history_step(
 /// `handle` must be active, `branch` must be null or a valid C string, and
 /// `out_anchor` must point to writable memory for a byte buffer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_create_text_anchor(
-    handle: *const CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_create_text_anchor(
+    handle: *const LotusCoreDocumentHandle,
     branch: *const c_char,
     index: u32,
     associate_before: u8,
-    out_anchor: *mut CoreEngineByteBuffer,
-) -> CoreEngineErrorCode {
+    out_anchor: *mut LotusCoreByteBuffer,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if associate_before > 1 {
-            return Err(CoreEngineError::InvalidArgument(
+            return Err(LotusCoreError::InvalidArgument(
                 "Invalid text anchor association".to_string(),
             ));
         }
@@ -413,17 +409,17 @@ pub unsafe extern "C" fn core_engine_document_create_text_anchor(
 /// `handle` must be active, `branch` must be null or a valid C string, `anchor`
 /// valid for `anchor_len` bytes, and both output pointers writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_resolve_text_anchor(
-    handle: *const CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_resolve_text_anchor(
+    handle: *const LotusCoreDocumentHandle,
     branch: *const c_char,
     anchor: *const u8,
     anchor_len: usize,
     out_index: *mut u32,
     out_resolved: *mut u8,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if anchor.is_null() || out_index.is_null() || out_resolved.is_null() {
-            return Err(CoreEngineError::NullPointer("text anchor input or output"));
+            return Err(LotusCoreError::NullPointer("text anchor input or output"));
         }
         // SAFETY: The caller provides the document handle and valid input/output buffers.
         let doc = unsafe { CoreDocument::validate(handle.cast())? };
@@ -441,11 +437,11 @@ pub unsafe extern "C" fn core_engine_document_resolve_text_anchor(
 /// # Safety
 /// `handle` and `out_str` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_get_text(
-    handle: *const CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_get_text(
+    handle: *const LotusCoreDocumentHandle,
     branch: *const c_char,
-    out_str: *mut CoreEngineStringBuffer,
-) -> CoreEngineErrorCode {
+    out_str: *mut LotusCoreStringBuffer,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let doc = unsafe { CoreDocument::validate(handle as *const CoreDocument)? };
         let branch_name = unsafe { parse_c_str_optional(branch, "default")? };
@@ -457,14 +453,14 @@ pub unsafe extern "C" fn core_engine_document_get_text(
 /// # Safety
 /// `handle` and `out_len` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_get_text_length(
-    handle: *const CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_get_text_length(
+    handle: *const LotusCoreDocumentHandle,
     branch: *const c_char,
     out_len: *mut u32,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if out_len.is_null() {
-            return Err(CoreEngineError::NullPointer("out_len"));
+            return Err(LotusCoreError::NullPointer("out_len"));
         }
         let doc = unsafe { CoreDocument::validate(handle as *const CoreDocument)? };
         let branch_name = unsafe { parse_c_str_optional(branch, "default")? };
@@ -477,10 +473,10 @@ pub unsafe extern "C" fn core_engine_document_get_text_length(
 /// # Safety
 /// `handle` and `out_buf` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_state_vector(
-    handle: *const CoreEngineDocumentHandle,
-    out_buf: *mut CoreEngineByteBuffer,
-) -> CoreEngineErrorCode {
+pub unsafe extern "C" fn lotus_core_document_state_vector(
+    handle: *const LotusCoreDocumentHandle,
+    out_buf: *mut LotusCoreByteBuffer,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let doc = unsafe { CoreDocument::validate(handle as *const CoreDocument)? };
         let sv = doc.state_vector_v1();
@@ -491,12 +487,12 @@ pub unsafe extern "C" fn core_engine_document_state_vector(
 /// # Safety
 /// `handle` and `out_buf` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_encode_update(
-    handle: *const CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_encode_update(
+    handle: *const LotusCoreDocumentHandle,
     state_vector_data: *const u8,
     state_vector_len: usize,
-    out_buf: *mut CoreEngineByteBuffer,
-) -> CoreEngineErrorCode {
+    out_buf: *mut LotusCoreByteBuffer,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let doc = unsafe { CoreDocument::validate(handle as *const CoreDocument)? };
         let sv_opt = if !state_vector_data.is_null() && state_vector_len > 0 {
@@ -512,14 +508,14 @@ pub unsafe extern "C" fn core_engine_document_encode_update(
 /// # Safety
 /// `handle` and `update_data` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_document_apply_update(
-    handle: *mut CoreEngineDocumentHandle,
+pub unsafe extern "C" fn lotus_core_document_apply_update(
+    handle: *mut LotusCoreDocumentHandle,
     update_data: *const u8,
     update_len: usize,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if update_data.is_null() {
-            return Err(CoreEngineError::NullPointer("update_data"));
+            return Err(LotusCoreError::NullPointer("update_data"));
         }
         let doc = unsafe { CoreDocument::validate_mut(handle as *mut CoreDocument)? };
         let slice = unsafe { std::slice::from_raw_parts(update_data, update_len) };
@@ -530,13 +526,13 @@ pub unsafe extern "C" fn core_engine_document_apply_update(
 /// # Safety
 /// `data` must reference `length` readable bytes for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_validate_snapshot(
+pub unsafe extern "C" fn lotus_core_validate_snapshot(
     data: *const u8,
     length: usize,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if data.is_null() {
-            return Err(CoreEngineError::NullPointer("data"));
+            return Err(LotusCoreError::NullPointer("data"));
         }
         CoreDocument::validate_snapshot(unsafe { std::slice::from_raw_parts(data, length) })
     }))
@@ -545,28 +541,28 @@ pub unsafe extern "C" fn core_engine_validate_snapshot(
 /// # Safety
 /// `doc_handle` and `out_handle` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_create(
-    doc_handle: *const CoreEngineDocumentHandle,
-    out_handle: *mut *mut CoreEngineAwarenessHandle,
-) -> CoreEngineErrorCode {
+pub unsafe extern "C" fn lotus_core_awareness_create(
+    doc_handle: *const LotusCoreDocumentHandle,
+    out_handle: *mut *mut LotusCoreAwarenessHandle,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if out_handle.is_null() {
-            return Err(CoreEngineError::NullPointer("out_handle"));
+            return Err(LotusCoreError::NullPointer("out_handle"));
         }
         let doc = unsafe { CoreDocument::validate(doc_handle as *const CoreDocument)? };
         let awareness = Box::new(CoreAwareness::new(doc));
-        let raw = Box::into_raw(awareness) as *mut CoreEngineAwarenessHandle;
+        let raw = Box::into_raw(awareness) as *mut LotusCoreAwarenessHandle;
         unsafe { *out_handle = raw };
         Ok(())
     }))
 }
 
 /// # Safety
-/// `handle` must be a valid pointer returned from `core_engine_awareness_create` or null.
+/// `handle` must be a valid pointer returned from `lotus_core_awareness_create` or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_destroy(
-    handle: *mut CoreEngineAwarenessHandle,
-) -> CoreEngineErrorCode {
+pub unsafe extern "C" fn lotus_core_awareness_destroy(
+    handle: *mut LotusCoreAwarenessHandle,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if handle.is_null() {
             return Ok(());
@@ -581,13 +577,13 @@ pub unsafe extern "C" fn core_engine_awareness_destroy(
 /// # Safety
 /// `handle` and `out_id` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_client_id(
-    handle: *const CoreEngineAwarenessHandle,
+pub unsafe extern "C" fn lotus_core_awareness_client_id(
+    handle: *const LotusCoreAwarenessHandle,
     out_id: *mut u64,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if out_id.is_null() {
-            return Err(CoreEngineError::NullPointer("out_id"));
+            return Err(LotusCoreError::NullPointer("out_id"));
         }
         let awareness = unsafe { CoreAwareness::validate(handle as *const CoreAwareness)? };
         let cid = awareness.client_id();
@@ -599,11 +595,11 @@ pub unsafe extern "C" fn core_engine_awareness_client_id(
 /// # Safety
 /// `handle` and `json_str` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_set_local_state(
-    handle: *mut CoreEngineAwarenessHandle,
+pub unsafe extern "C" fn lotus_core_awareness_set_local_state(
+    handle: *mut LotusCoreAwarenessHandle,
     json_str: *const c_char,
     json_len: usize,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let awareness = unsafe { CoreAwareness::validate_mut(handle as *mut CoreAwareness)? };
         let state = unsafe { parse_c_str_required(json_str, json_len, "json presence state")? };
@@ -614,10 +610,10 @@ pub unsafe extern "C" fn core_engine_awareness_set_local_state(
 /// # Safety
 /// `handle` and `out_str` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_get_local_state(
-    handle: *const CoreEngineAwarenessHandle,
-    out_str: *mut CoreEngineStringBuffer,
-) -> CoreEngineErrorCode {
+pub unsafe extern "C" fn lotus_core_awareness_get_local_state(
+    handle: *const LotusCoreAwarenessHandle,
+    out_str: *mut LotusCoreStringBuffer,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let awareness = unsafe { CoreAwareness::validate(handle as *const CoreAwareness)? };
         let state = awareness.get_local_state().unwrap_or_default();
@@ -628,11 +624,11 @@ pub unsafe extern "C" fn core_engine_awareness_get_local_state(
 /// # Safety
 /// `handle` and `out_str` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_get_state_for_client(
-    handle: *const CoreEngineAwarenessHandle,
+pub unsafe extern "C" fn lotus_core_awareness_get_state_for_client(
+    handle: *const LotusCoreAwarenessHandle,
     client_id: u64,
-    out_str: *mut CoreEngineStringBuffer,
-) -> CoreEngineErrorCode {
+    out_str: *mut LotusCoreStringBuffer,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let awareness = unsafe { CoreAwareness::validate(handle as *const CoreAwareness)? };
         let state = awareness.state_for_client(client_id).unwrap_or_default();
@@ -643,10 +639,10 @@ pub unsafe extern "C" fn core_engine_awareness_get_state_for_client(
 /// # Safety
 /// `handle` and `out_buf` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_encode_update(
-    handle: *const CoreEngineAwarenessHandle,
-    out_buf: *mut CoreEngineByteBuffer,
-) -> CoreEngineErrorCode {
+pub unsafe extern "C" fn lotus_core_awareness_encode_update(
+    handle: *const LotusCoreAwarenessHandle,
+    out_buf: *mut LotusCoreByteBuffer,
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         let awareness = unsafe { CoreAwareness::validate(handle as *const CoreAwareness)? };
         let update = awareness.encode_update()?;
@@ -657,14 +653,14 @@ pub unsafe extern "C" fn core_engine_awareness_encode_update(
 /// # Safety
 /// `handle` and `update_data` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn core_engine_awareness_apply_update(
-    handle: *mut CoreEngineAwarenessHandle,
+pub unsafe extern "C" fn lotus_core_awareness_apply_update(
+    handle: *mut LotusCoreAwarenessHandle,
     update_data: *const u8,
     update_len: usize,
-) -> CoreEngineErrorCode {
+) -> LotusCoreErrorCode {
     to_c_error(catch_ffi(|| {
         if update_data.is_null() {
-            return Err(CoreEngineError::NullPointer("update_data"));
+            return Err(LotusCoreError::NullPointer("update_data"));
         }
         let awareness = unsafe { CoreAwareness::validate_mut(handle as *mut CoreAwareness)? };
         let slice = unsafe { std::slice::from_raw_parts(update_data, update_len) };

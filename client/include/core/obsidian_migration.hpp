@@ -21,7 +21,7 @@ public:
     // Checks whether an Obsidian configuration (.obsidian) exists in the vault
     static bool canMigrate(const QString &vault_root);
 
-    // Translates .obsidian configuration non-destructively to .kb/settings.json
+    // Translates .obsidian configuration non-destructively to .lotus/settings.json
     static MigrationReport migrate(const QString &vault_root, bool overwrite_existing = true);
 };
 

@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 extern "C" int link(const char *,const char *) noexcept;
 
-using namespace kb_sync;
+using namespace lotus_sync;
 namespace { std::function<bool(int)> failFsync; }
 extern "C" int __real_fsync(int fd);
 extern "C" int __wrap_fsync(int fd) {
@@ -100,7 +100,7 @@ public:
 };
 bool sql(const QString &root,const QString &statement) {
     const auto name = QUuid::createUuid().toString(); bool result;
-    { auto db = QSqlDatabase::addDatabase("QSQLITE",name); db.setDatabaseName(root+"/.kb/attachments/transfers.sqlite");
+    { auto db = QSqlDatabase::addDatabase("QSQLITE",name); db.setDatabaseName(root+"/.lotus/attachments/transfers.sqlite");
       result = db.open(); if (result) { QSqlQuery q(db); result = q.exec(statement); if (!result) qWarning() << q.lastError(); } db.close(); }
     QSqlDatabase::removeDatabase(name); return result;
 }
@@ -143,7 +143,7 @@ private slots:
         { AttachmentSync sync(dir.path(),vault,http); QVERIFY(sync.open(&error)); http->failDownloadAfter=1;
           QVERIFY(!sync.synchronize("token",&error)); QCOMPARE(sync.statuses().first().offset,chunkSize); }
         QVERIFY(!QFileInfo::exists(dir.path()+"/assets/data.bin"));
-        const auto part=dir.path()+"/.kb/attachments/"+info.id+".part";
+        const auto part=dir.path()+"/.lotus/attachments/"+info.id+".part";
         QVERIFY(write(part,QByteArray(qsizetype(chunkSize),'!'))); http->failDownloadAfter=-1;
         { AttachmentSync sync(dir.path(),vault,http); QVERIFY(sync.open(&error)); QVERIFY(!sync.synchronize("token",&error));
           QVERIFY(error.contains("SHA-256")); QCOMPARE(sync.statuses().first().offset,quint64(0));
@@ -291,9 +291,9 @@ private slots:
     }
     void metadataAndDownloadParentSymlinksFailClosed() {
         QTemporaryDir dir,outside; auto http=std::make_shared<MemoryTransport>(); QString error;
-        QVERIFY(QFile::link(outside.path(),dir.path()+"/.kb"));
+        QVERIFY(QFile::link(outside.path(),dir.path()+"/.lotus"));
         { AttachmentSync sync(dir.path(),vault,http); QVERIFY(!sync.open(&error)); }
-        QVERIFY(QFile::remove(dir.path()+"/.kb"));
+        QVERIFY(QFile::remove(dir.path()+"/.lotus"));
         http->publish("assets/sub/data.bin","secret"); QVERIFY(QDir().mkpath(dir.path()+"/assets"));
         QVERIFY(QFile::link(outside.path(),dir.path()+"/assets/sub"));
         AttachmentSync sync(dir.path(),vault,http); QVERIFY(sync.open(&error)); QVERIFY(!sync.synchronize("token",&error));
@@ -306,7 +306,7 @@ private slots:
             AttachmentSync sync(dir.path(),vault,http); QVERIFY(sync.open(&error)); http->failDownloadAfter=1;
             QVERIFY(!sync.synchronize("token",&error));
         }
-        const auto part=dir.path()+"/.kb/attachments/"+info.id+".part";
+        const auto part=dir.path()+"/.lotus/attachments/"+info.id+".part";
         QVERIFY(QFile::remove(part)); const auto sentinel=outside.path()+"/keep.bin"; QVERIFY(write(sentinel,"unchanged"));
         QVERIFY(QFile::setPermissions(sentinel,QFile::ReadOwner|QFile::WriteOwner|QFile::ReadGroup));
         const auto permissions=QFileInfo(sentinel).permissions();
@@ -360,7 +360,7 @@ private slots:
         AttachmentSync attachments(dir.path(),vault,http); QVERIFY(attachments.open(&error));
         QVERIFY2(attachments.synchronize("token",&error),qPrintable(error));
         const auto files=http->files; const auto uploads=http->puts;
-        ChangeQueue queue; QVERIFY(queue.open(dir.path()+"/.kb/sync_queue.sqlite")); core::Vault local(dir.path());
+        ChangeQueue queue; QVERIFY(queue.open(dir.path()+"/.lotus/sync_queue.sqlite")); core::Vault local(dir.path());
         QVERIFY2(SyncSession::prepareLocalDocuments(queue,local,"offline-vault",{},&error),qPrintable(error));
         const auto id=queue.getLocalDocumentId("guide.md"); QVERIFY(!id.isEmpty());
         QVERIFY2(SyncSession::renameLocalDocument(queue,local,id,"notes/guide.md",&error),qPrintable(error));

@@ -360,7 +360,7 @@ std::optional<QPair<qsizetype, qsizetype>> LivePreview::formulaRangeAtViewportPo
         c.setPosition(probe);
         c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
         const auto img = c.charFormat().toImageFormat();
-        if (img.isValid() && img.name().startsWith(QStringLiteral("kb-math:/"))) {
+        if (img.isValid() && img.name().startsWith(QStringLiteral("lotus-math:/"))) {
             for (const auto &span : m_map.spans) {
                 if (span.documentBegin <= probe && probe < span.documentEnd) {
                     return qMakePair(span.begin, span.end);

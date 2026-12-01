@@ -15,7 +15,7 @@
 #include <algorithm>
 #include <limits>
 
-namespace kb_sync {
+namespace lotus_sync {
 namespace {
 const QString malformedResponse = QStringLiteral("Invalid server response");
 constexpr qsizetype directDeltaLimit = 5 * 1024 * 1024;
@@ -106,8 +106,8 @@ bool attachmentPath(const QString &path) {
         if (c.category() == QChar::Other_Control || QStringLiteral("\\:<>\"|?*").contains(c)) return false;
     }
     const auto parts = attachmentPathKey(path).split(u'/');
-    if (parts.first() == QStringLiteral(".kb") || parts.first() == QStringLiteral(".obsidian")) return false;
     for (const auto &part : parts) {
+        if (part == u".lotus" || part == u".kb" || part == u".obsidian") return false;
         if (part.isEmpty() || part == QStringLiteral(".") || part == QStringLiteral("..")
             || part.endsWith(u' ') || part.endsWith(u'.')) return false;
         const auto stem = part.section(u'.', 0, 0);
@@ -895,4 +895,4 @@ std::optional<QByteArray> HttpSyncTransport::fetchRevisionBody(const QString &to
     return body;
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

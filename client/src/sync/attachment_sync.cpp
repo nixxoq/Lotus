@@ -29,7 +29,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 
-namespace kb_sync {
+namespace lotus_sync {
 namespace {
 constexpr quint64 chunkSize = 1024 * 1024;
 constexpr quint64 maximumSize = 256 * chunkSize;
@@ -402,7 +402,7 @@ struct AttachmentSync::Impl {
             return recordError(r, "Attachment SHA-256 mismatch; retry will download it again", error);
         }
         const auto moved = core::AtomicFile::movePreserving(part(r.status.id), absolute, vault.rootPath(),
-                                                           vault.rootPath()+"/.kb/recovery");
+                                                           vault.rootPath()+"/.lotus/recovery");
         if (!moved.success) return recordError(r, moved.error_message, error);
         // Reopen through no-follow descriptors: publication can race a same-user replacement.
         Descriptor published(regular(absolute, O_RDONLY, false, error));
@@ -422,7 +422,7 @@ bool AttachmentSync::open(QString *error) {
     if (error) error->clear();
     if (m->db.isOpen()) return m->binding(error);
     if (!m->vault.isOpen() || QUuid(m->remote).isNull() || !m->transport) return fail(error, "Invalid attachment vault or transport");
-    m->metadata = m->vault.rootPath()+"/.kb/attachments";
+    m->metadata = m->vault.rootPath()+"/.lotus/attachments";
     Descriptor storage(directory(m->metadata, true, error));
     if (storage.fd < 0) return false;
     if (::fchmod(storage.fd,0700) != 0 || ::fsync(storage.fd) != 0)
@@ -553,4 +553,4 @@ bool AttachmentSync::synchronize(const QString &token, QString *error,
     }
     return firstError.isEmpty() || fail(error,firstError);
 }
-} // namespace kb_sync
+} // namespace lotus_sync

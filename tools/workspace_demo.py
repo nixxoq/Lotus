@@ -193,7 +193,7 @@ def main():
     if args.action == "create":
         if not attachments.SERVER.is_file() or not attachments.CLIENT.is_file():
             raise RuntimeError("Build first: cmake --build build --target attachment_demo test_real_sync -j 2")
-        root = Path(args.root).expanduser().resolve() if args.root else Path(tempfile.mkdtemp(prefix="localfirstkb-workspace-"))
+        root = Path(args.root).expanduser().resolve() if args.root else Path(tempfile.mkdtemp(prefix="lotus-workspace-"))
         if not args.root:
             root.rmdir()
         if root.exists():

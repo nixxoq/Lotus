@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/LocalFirstKB/geogebra"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/Lotus/geogebra"
 MARKER="$DATA_DIR/.bundle-ready"
 URL="https://download.geogebra.org/package/geogebra-math-apps-bundle"
 

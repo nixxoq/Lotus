@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use thiserror::Error;
 
-/// Core error hierarchy for the KnowledgeBase synchronization server.
+/// Core error hierarchy for the Lotus synchronization server.
 #[derive(Error, Debug)]
 pub enum ServerError {
     #[error("Database error: {0}")]

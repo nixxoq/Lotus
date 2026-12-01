@@ -31,7 +31,7 @@ QString MarkdownRenderer::transformWikilinks(const QString &markdown) {
     for (auto it = links.crbegin(); it != links.crend(); ++it) {
         const auto &link = *it;
         const auto display = (link.alias.isEmpty() ? link.target : link.alias).toHtmlEscaped();
-        QString url = QStringLiteral("kb:///") + QUrl::toPercentEncoding(link.target);
+        QString url = QStringLiteral("lotus-note:///") + QUrl::toPercentEncoding(link.target);
         if (!link.anchor.isEmpty()) url += QLatin1Char('#') + QUrl::toPercentEncoding(link.anchor);
         url = url.toHtmlEscaped();
         QString replacement;
@@ -43,10 +43,10 @@ QString MarkdownRenderer::transformWikilinks(const QString &markdown) {
                 replacement = QStringLiteral("<img src=\"%1\" alt=\"%2\" style=\"max-width: 100%;\" />")
                     .arg(url, display);
             } else {
-                replacement = QStringLiteral("<a href=\"%1\" class=\"kb-embed\">[Embed: %2]</a>").arg(url, display);
+                replacement = QStringLiteral("<a href=\"%1\" class=\"lotus-embed\">[Embed: %2]</a>").arg(url, display);
             }
         } else {
-            replacement = QStringLiteral("<a href=\"%1\" class=\"kb-wikilink\">%2</a>").arg(url, display);
+            replacement = QStringLiteral("<a href=\"%1\" class=\"lotus-wikilink\">%2</a>").arg(url, display);
         }
         result.replace(link.position, link.length, replacement);
     }
@@ -55,7 +55,7 @@ QString MarkdownRenderer::transformWikilinks(const QString &markdown) {
 
 QUrl MarkdownRenderer::linkUrl(const indexer::MarkdownInlineLink &link) {
     if (link.is_wikilink) {
-        auto url = QByteArray("kb:///") + QUrl::toPercentEncoding(link.target);
+        auto url = QByteArray("lotus-note:///") + QUrl::toPercentEncoding(link.target);
         if (!link.anchor.isEmpty()) url += '#' + QUrl::toPercentEncoding(link.anchor);
         return QUrl::fromEncoded(url);
     }
@@ -564,7 +564,7 @@ private:
 
     QTextCharFormat footnoteLink(QTextCharFormat format, qsizetype target) const {
         format.setForeground(QColor(ui::WorkspaceTheme::accent));
-        QUrl url(QStringLiteral("kb-footnote:/%1").arg(target));
+        QUrl url(QStringLiteral("lotus-footnote:/%1").arg(target));
         if (ancestors.size() > 1) {
             QUrlQuery query;
             query.addQueryItem(QStringLiteral("note"), options.path);
@@ -660,7 +660,7 @@ private:
             } else append(cursor, raw, chars);
             return;
         }
-        const auto name = QStringLiteral("kb-math:/%1-%2-%3")
+        const auto name = QStringLiteral("lotus-math:/%1-%2-%3")
             .arg(QString::fromLatin1(QCryptographicHash::hash(latex.toString().toUtf8(), QCryptographicHash::Sha256).toHex()))
             .arg(foreground.rgba()).arg(pixels);
         document.addResource(QTextDocument::ImageResource, QUrl(name), *image);
@@ -692,7 +692,7 @@ private:
 
         const int spacerWidth = ui::WorkspaceTheme::noteWidth - 2 * ui::WorkspaceTheme::documentMargin;
         const int spacerHeight = spec.height + GeoGebraSpec::headerBarHeight;
-        const auto name = QStringLiteral("kb-geogebra-spacer:/%1x%2").arg(spacerWidth).arg(spacerHeight);
+        const auto name = QStringLiteral("lotus-geogebra-spacer:/%1x%2").arg(spacerWidth).arg(spacerHeight);
         if (!document.resource(QTextDocument::ImageResource, QUrl(name)).isValid()) {
             QImage spacer(1, 1, QImage::Format_ARGB32_Premultiplied);
             spacer.fill(Qt::transparent);
@@ -790,7 +790,7 @@ private:
         if (!marker.isEmpty() && options.collapsed) {
             auto control = chars;
             control.setAnchor(true);
-            control.setAnchorHref(QStringLiteral("kb-callout:/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))));
+            control.setAnchorHref(QStringLiteral("lotus-callout:/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))));
             append(header, collapsed ? QStringLiteral("▸ ") : QStringLiteral("▾ "), {text.begin, text.begin}, control);
         }
         if (match.capturedLength(3) > 0) {
@@ -830,7 +830,7 @@ private:
         if (link.is_wikilink && options.resolve) {
             const auto target = link.target.isEmpty() ? options.path : options.resolve(link.target, options.path, true);
             if (!target.isEmpty()) {
-                auto qualified = QUrl::fromEncoded(QByteArray("kb:///") + QUrl::toPercentEncoding(target));
+                auto qualified = QUrl::fromEncoded(QByteArray("lotus-note:///") + QUrl::toPercentEncoding(target));
                 qualified.setFragment(url.fragment(QUrl::FullyDecoded));
                 return qualified;
             }
@@ -876,7 +876,7 @@ private:
                             const auto chars = it.fragment().charFormat();
                             if (!chars.isImageFormat()) continue;
                             const QUrl resource(chars.toImageFormat().name());
-                            if (resource.scheme() == u"kb-math" || resource.scheme() == u"kb-image") {
+                            if (resource.scheme() == u"lotus-math" || resource.scheme() == u"lotus-image") {
                                 document.addResource(QTextDocument::ImageResource, resource,
                                                      embedded.resource(QTextDocument::ImageResource, resource));
                             }
@@ -952,10 +952,10 @@ private:
         auto paintUrl = url;
         if (options.imageResource) {
             // Keep Qt's local-file fallback out of the painting path, including inside embeds.
-            paintUrl = QUrl(QStringLiteral("kb-image-unavailable:/"));
+            paintUrl = QUrl(QStringLiteral("lotus-image-unavailable:/"));
             if (!resource.isNull()) {
                 const auto key = QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex();
-                paintUrl = QUrl::fromEncoded(QByteArrayLiteral("kb-image:/") + key);
+                paintUrl = QUrl::fromEncoded(QByteArrayLiteral("lotus-image:/") + key);
                 document.addResource(QTextDocument::ImageResource, paintUrl, resource);
                 document.addResource(QTextDocument::ImageResource, url, resource);
             }

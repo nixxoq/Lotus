@@ -13,7 +13,7 @@ python3 tools/workspace_demo.py create
 
 Qt WebSockets is required alongside the Qt 6 development packages.
 
-Keep the printed `DEMO_ROOT=/tmp/localfirstkb-workspace-...` path. Substitute it for `/tmp/DEMO` below. Files in `/tmp` may disappear after reboot. `private/` contains local demo credentials and server state; keep it outside vaults and do not publish it.
+Keep the printed `DEMO_ROOT=/tmp/lotus-workspace-...` path. Substitute it for `/tmp/DEMO` below. Files in `/tmp` may disappear after reboot. `private/` contains local demo credentials and server state; keep it outside vaults and do not publish it.
 
 The first note is the attachment introduction. Expand **Workspace demo** in the file sidebar and open **01-Workspace tour** for the visual walkthrough. CLIENT-B receives the notes and assets through synchronization. For fixture/server setup without GUI windows, use `create --no-open`, then `open /tmp/DEMO` when ready.
 

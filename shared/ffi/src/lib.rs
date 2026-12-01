@@ -5,5 +5,5 @@ pub mod ffi;
 
 pub use awareness::CoreAwareness;
 pub use document::CoreDocument;
-pub use error::{CoreEngineError, CoreEngineErrorCode};
+pub use error::{LotusCoreError, LotusCoreErrorCode};
 pub use ffi::*;

@@ -7,7 +7,7 @@
 #include <QUuid>
 #include <algorithm>
 
-namespace kb_sync {
+namespace lotus_sync {
 namespace {
 bool isUuid(const QString &value) {
     return value.size() == 36 && !QUuid(value).isNull();
@@ -148,4 +148,4 @@ void LiveChannel::receive(const QString &text) {
     }
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

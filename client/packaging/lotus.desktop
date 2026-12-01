@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=LocalFirstKB
+Name=Lotus
 Comment=Open Live Share invitations
-Exec=vault_slice --join-url %u
+Exec=lotus --join-url %u
 Terminal=false
 NoDisplay=true
 Categories=Office;
-MimeType=x-scheme-handler/localfirstkb;
+MimeType=x-scheme-handler/lotus;

@@ -8,8 +8,8 @@ namespace plugin {
 PluginManager::PluginManager(QObject *parent)
     : QObject(parent)
 {
-    m_host_api.api_version_major = KB_PLUGIN_API_VERSION_MAJOR;
-    m_host_api.api_version_minor = KB_PLUGIN_API_VERSION_MINOR;
+    m_host_api.api_version_major = LOTUS_PLUGIN_API_VERSION_MAJOR;
+    m_host_api.api_version_minor = LOTUS_PLUGIN_API_VERSION_MINOR;
     m_host_api.get_vault_root = hostGetVaultRoot;
     m_host_api.get_active_note_path = hostGetActiveNotePath;
     m_host_api.get_active_note_content = hostGetActiveNoteContent;
@@ -46,31 +46,31 @@ bool PluginManager::loadPlugin(const QString &library_path, QString *out_error) 
         return false;
     }
 
-    typedef int (*InitFunc)(const kb_host_api_t *, void *, kb_plugin_info_t *);
+    typedef int (*InitFunc)(const lotus_host_api_t *, void *, lotus_plugin_info_t *);
     typedef void (*ShutdownFunc)(void);
 
-    auto init_fn = reinterpret_cast<InitFunc>(lib->resolve("kb_plugin_init"));
+    auto init_fn = reinterpret_cast<InitFunc>(lib->resolve("lotus_plugin_init"));
     if (!init_fn) {
-        if (out_error) *out_error = QStringLiteral("Missing required symbol 'kb_plugin_init'");
+        if (out_error) *out_error = QStringLiteral("Missing required symbol 'lotus_plugin_init'");
         lib->unload();
         return false;
     }
 
-    auto shutdown_fn = reinterpret_cast<ShutdownFunc>(lib->resolve("kb_plugin_shutdown"));
+    auto shutdown_fn = reinterpret_cast<ShutdownFunc>(lib->resolve("lotus_plugin_shutdown"));
 
     int initial_cmd_count = m_commands.size();
-    kb_plugin_info_t info = {};
+    lotus_plugin_info_t info = {};
     int res = init_fn(&m_host_api, this, &info);
-    if (res != KB_OK) {
+    if (res != LOTUS_OK) {
         if (out_error) *out_error = QStringLiteral("Plugin initialization returned error code: %1").arg(res);
         lib->unload();
         return false;
     }
 
-    if (info.api_version_major != KB_PLUGIN_API_VERSION_MAJOR) {
+    if (info.api_version_major != LOTUS_PLUGIN_API_VERSION_MAJOR) {
         if (out_error) {
             *out_error = QStringLiteral("Plugin API version mismatch: expected major %1, got %2")
-                .arg(KB_PLUGIN_API_VERSION_MAJOR)
+                .arg(LOTUS_PLUGIN_API_VERSION_MAJOR)
                 .arg(info.api_version_major);
         }
         if (shutdown_fn) shutdown_fn();
@@ -190,11 +190,11 @@ const char *PluginManager::hostGetActiveNoteContent(void *host_ctx) {
 int PluginManager::hostRegisterCommand(void *host_ctx,
                                        const char *command_id,
                                        const char *title,
-                                       kb_command_callback_t callback,
+                                       lotus_command_callback_t callback,
                                        void *user_data)
 {
     auto *self = static_cast<PluginManager *>(host_ctx);
-    if (!self || !command_id || !callback) return KB_ERR_INVALID_ARGUMENT;
+    if (!self || !command_id || !callback) return LOTUS_ERR_INVALID_ARGUMENT;
 
     QString p_id = self->m_plugins.isEmpty() ? QStringLiteral("anonymous") : self->m_plugins.last().metadata.id;
 
@@ -208,7 +208,7 @@ int PluginManager::hostRegisterCommand(void *host_ctx,
 
     self->m_commands.append(cmd);
     emit self->commandRegistered(cmd);
-    return KB_OK;
+    return LOTUS_OK;
 }
 
 void PluginManager::hostLogMessage(void *host_ctx, int level, const char *message) {

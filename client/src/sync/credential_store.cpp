@@ -7,7 +7,7 @@
 #include <QThread>
 #include <QUrl>
 
-namespace kb_sync {
+namespace lotus_sync {
 namespace {
 
 QStringList attributes(const QString &serverUrl, const QString &vaultId, const QString &accountId) {
@@ -22,7 +22,7 @@ QStringList attributes(const QString &serverUrl, const QString &vaultId, const Q
     origin.setHost(url.host());
     const int defaultPort = url.scheme() == QStringLiteral("https") ? 443 : 80;
     if (url.port(defaultPort) != defaultPort) origin.setPort(url.port());
-    QStringList keys{QStringLiteral("application"), QStringLiteral("LocalFirstKB"),
+    QStringList keys{QStringLiteral("application"), QStringLiteral("Lotus"),
             QStringLiteral("server"), QString::fromLatin1(origin.toEncoded()),
             QStringLiteral("vault"), vaultId};
     if (!accountId.isEmpty()) keys.append({QStringLiteral("account"), accountId});
@@ -68,7 +68,7 @@ bool run(const QStringList &arguments, const QByteArray &input, QByteArray *outp
 bool CredentialStore::store(const QString &serverUrl, const QString &vaultId, const QString &token, const QString &accountId) {
     const auto keys = attributes(serverUrl, vaultId, accountId);
     if (keys.isEmpty() || !validToken(token)) return false;
-    return run(QStringList{QStringLiteral("store"), QStringLiteral("--label=LocalFirstKB sync token"),
+    return run(QStringList{QStringLiteral("store"), QStringLiteral("--label=Lotus sync token"),
                            QStringLiteral("--")} + keys, token.toUtf8());
 }
 
@@ -81,4 +81,4 @@ QString CredentialStore::load(const QString &serverUrl, const QString &vaultId, 
     return validToken(token) && token.toUtf8() == bytes ? token : QString();
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

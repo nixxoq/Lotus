@@ -1,6 +1,6 @@
-use kb_server::db::Database;
-use kb_server::db::models::{CrdtDelta, Device, Document, DocumentSnapshot, User, Vault};
-use kb_server::error::ServerError;
+use lotus_server::db::Database;
+use lotus_server::db::models::{CrdtDelta, Device, Document, DocumentSnapshot, User, Vault};
+use lotus_server::error::ServerError;
 use uuid::Uuid;
 
 #[test]

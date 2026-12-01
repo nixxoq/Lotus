@@ -1,7 +1,21 @@
 use crate::error::ServerError;
 use axum::http::Uri;
+use std::fs;
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+
+const LEGACY_SETTINGS: &[(&str, &str)] = &[
+    ("KB_JWT_SECRET", "LOTUS_JWT_SECRET"),
+    ("KB_BIND_ADDRESS", "LOTUS_BIND_ADDRESS"),
+    ("KB_PUBLIC_URL", "LOTUS_PUBLIC_URL"),
+    ("KB_DATABASE_PATH", "LOTUS_DATABASE_PATH"),
+    ("KB_STORAGE_PATH", "LOTUS_STORAGE_PATH"),
+    ("KB_PBKDF2_ITERATIONS", "LOTUS_PBKDF2_ITERATIONS"),
+    ("KB_TOKEN_DURATION_SECS", "LOTUS_TOKEN_DURATION_SECS"),
+    ("KB_TRUSTED_PROXIES", "LOTUS_TRUSTED_PROXIES"),
+    ("KB_SYNC_PRUNE", "LOTUS_SYNC_PRUNE"),
+];
 
 /// Global runtime configuration for the synchronization server.
 #[derive(Clone, Debug)]
@@ -29,12 +43,24 @@ pub struct ServerConfig {
 impl ServerConfig {
     /// Loads configuration from environment variables.
     ///
-    /// Requires `KB_JWT_SECRET` (at least 32 bytes with non-trivial entropy).
-    /// Proxy headers are only trusted if `KB_TRUSTED_PROXIES` is explicitly set.
+    /// Requires `LOTUS_JWT_SECRET` (at least 32 bytes with non-trivial entropy).
+    /// Proxy headers are only trusted if `LOTUS_TRUSTED_PROXIES` is explicitly set.
     pub fn from_env() -> Result<Self, ServerError> {
-        let jwt_secret_raw = std::env::var("KB_JWT_SECRET").map_err(|_| {
+        let legacy = LEGACY_SETTINGS
+            .iter()
+            .filter(|(name, _)| std::env::var_os(name).is_some())
+            .map(|(name, replacement)| format!("{name} → {replacement}"))
+            .collect::<Vec<_>>();
+        if !legacy.is_empty() {
+            return Err(ServerError::Config(format!(
+                "Remove the legacy settings after transferring their values to the Lotus names: {}",
+                legacy.join(", ")
+            )));
+        }
+
+        let jwt_secret_raw = std::env::var("LOTUS_JWT_SECRET").map_err(|_| {
             ServerError::Config(
-                "Missing required environment variable KB_JWT_SECRET. Production deployment requires an explicit, cryptographically secure secret (e.g. generated via 'openssl rand -hex 32'). No insecure default is provided."
+                "Missing required environment variable LOTUS_JWT_SECRET. Production deployment requires an explicit, cryptographically secure secret (e.g. generated via 'openssl rand -hex 32'). No insecure default is provided."
                     .to_string(),
             )
         })?;
@@ -42,7 +68,7 @@ impl ServerConfig {
         let jwt_secret = jwt_secret_raw.into_bytes();
         if jwt_secret.len() < 32 {
             return Err(ServerError::Config(format!(
-                "KB_JWT_SECRET must be at least 32 bytes for HMAC-SHA256, got {}. Note: length validation enforces a structural minimum and does not prove entropy; use a CSPRNG-generated secret.",
+                "LOTUS_JWT_SECRET must be at least 32 bytes for HMAC-SHA256, got {}. Note: length validation enforces a structural minimum and does not prove entropy; use a CSPRNG-generated secret.",
                 jwt_secret.len()
             )));
         }
@@ -52,7 +78,7 @@ impl ServerConfig {
             && jwt_secret.iter().all(|&b| b == first)
         {
             return Err(ServerError::Config(
-                "KB_JWT_SECRET contains identical repeated bytes. Length validation does not prove entropy; generate a cryptographically random secret with high entropy."
+                "LOTUS_JWT_SECRET contains identical repeated bytes. Length validation does not prove entropy; generate a cryptographically random secret with high entropy."
                     .to_string(),
             ));
         }
@@ -64,45 +90,59 @@ impl ServerConfig {
             || lower.contains("example_secret")
         {
             return Err(ServerError::Config(
-                "KB_JWT_SECRET contains an insecure placeholder phrase. Generate a fresh random secret with CSPRNG."
+                "LOTUS_JWT_SECRET contains an insecure placeholder phrase. Generate a fresh random secret with CSPRNG."
                     .to_string(),
             ));
         }
 
         let bind_address =
-            std::env::var("KB_BIND_ADDRESS").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
-        let public_url = match std::env::var("KB_PUBLIC_URL") {
+            std::env::var("LOTUS_BIND_ADDRESS").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
+        let public_url = match std::env::var("LOTUS_PUBLIC_URL") {
             Ok(value) => Some(validate_public_origin(&value)?),
             Err(std::env::VarError::NotPresent) => None,
             Err(_) => return Err(invalid_public_url()),
         };
-        let database_path =
-            std::env::var("KB_DATABASE_PATH").unwrap_or_else(|_| "data/kb_server.db".to_string());
+        let database_path = match std::env::var("LOTUS_DATABASE_PATH") {
+            Ok(path) if !path.is_empty() => path,
+            Ok(_) => {
+                return Err(ServerError::Config(
+                    "LOTUS_DATABASE_PATH must not be empty".into(),
+                ));
+            }
+            Err(std::env::VarError::NotPresent) => default_database_path()?,
+            Err(error) => {
+                return Err(ServerError::Config(format!(
+                    "Invalid LOTUS_DATABASE_PATH: {error}"
+                )));
+            }
+        };
         let storage_path = PathBuf::from(
-            std::env::var("KB_STORAGE_PATH").unwrap_or_else(|_| "data/storage".to_string()),
+            std::env::var("LOTUS_STORAGE_PATH").unwrap_or_else(|_| "data/storage".to_string()),
         );
 
-        let pbkdf2_iterations = match std::env::var("KB_PBKDF2_ITERATIONS") {
+        let pbkdf2_iterations = match std::env::var("LOTUS_PBKDF2_ITERATIONS") {
             Ok(val) => val.parse::<u32>().map_err(|e| {
-                ServerError::Config(format!("Invalid integer for KB_PBKDF2_ITERATIONS: {e}"))
+                ServerError::Config(format!("Invalid integer for LOTUS_PBKDF2_ITERATIONS: {e}"))
             })?,
             Err(_) => 100_000,
         };
 
         if pbkdf2_iterations < 1_000 {
             return Err(ServerError::Config(
-                "KB_PBKDF2_ITERATIONS must be at least 1,000".to_string(),
+                "LOTUS_PBKDF2_ITERATIONS must be at least 1,000".to_string(),
             ));
         }
 
-        let token_duration_secs = match std::env::var("KB_TOKEN_DURATION_SECS") {
+        let token_duration_secs = match std::env::var("LOTUS_TOKEN_DURATION_SECS") {
             Ok(val) => val.parse::<u64>().map_err(|e| {
-                ServerError::Config(format!("Invalid integer for KB_TOKEN_DURATION_SECS: {e}"))
+                ServerError::Config(format!(
+                    "Invalid integer for LOTUS_TOKEN_DURATION_SECS: {e}"
+                ))
             })?,
             Err(_) => 86_400,
         };
 
-        let trusted_proxies = match std::env::var("KB_TRUSTED_PROXIES") {
+        let trusted_proxies = match std::env::var("LOTUS_TRUSTED_PROXIES") {
             Ok(val) => {
                 let mut ips = Vec::new();
                 for part in val.split(',') {
@@ -110,7 +150,7 @@ impl ServerConfig {
                     if !trimmed.is_empty() {
                         let ip = trimmed.parse::<IpAddr>().map_err(|e| {
                             ServerError::Config(format!(
-                                "Invalid IP address '{trimmed}' in KB_TRUSTED_PROXIES: {e}"
+                                "Invalid IP address '{trimmed}' in LOTUS_TRUSTED_PROXIES: {e}"
                             ))
                         })?;
                         ips.push(ip);
@@ -130,10 +170,14 @@ impl ServerConfig {
             pbkdf2_iterations,
             token_duration_secs,
             trusted_proxies,
-            sync_prune: match std::env::var("KB_SYNC_PRUNE") {
+            sync_prune: match std::env::var("LOTUS_SYNC_PRUNE") {
                 Ok(value) if value == "1" => true,
                 Ok(value) if value == "0" => false,
-                Ok(_) => return Err(ServerError::Config("KB_SYNC_PRUNE must be 0 or 1".into())),
+                Ok(_) => {
+                    return Err(ServerError::Config(
+                        "LOTUS_SYNC_PRUNE must be 0 or 1".into(),
+                    ));
+                }
                 Err(std::env::VarError::NotPresent) => false,
                 Err(error) => return Err(ServerError::Config(error.to_string())),
             },
@@ -146,7 +190,7 @@ impl ServerConfig {
             bind_address: "127.0.0.1:0".to_string(),
             public_url: None,
             database_path: ":memory:".to_string(),
-            storage_path: PathBuf::from("/tmp/kb_test_storage"),
+            storage_path: PathBuf::from("/tmp/lotus_test_storage"),
             jwt_secret: vec![
                 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
                 0x32, 0x10, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
@@ -170,13 +214,39 @@ impl ServerConfig {
             return Ok(format!("http://{bind}"));
         }
         Err(ServerError::Config(
-            "Set KB_PUBLIC_URL before creating invite links for this server".into(),
+            "Set LOTUS_PUBLIC_URL before creating invite links for this server".into(),
         ))
     }
 }
 
+fn default_database_path() -> Result<String, ServerError> {
+    for legacy_path in [
+        "data/kb_server.db",
+        "data/kb_server.db-wal",
+        "data/kb_server.db-shm",
+        "data/kb_server.db-journal",
+    ] {
+        match fs::symlink_metadata(legacy_path) {
+            Ok(_) => {
+                return Err(ServerError::Config(format!(
+                    "Found legacy database state at {legacy_path}. Set LOTUS_DATABASE_PATH to the database you intend to open."
+                )));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(ServerError::Config(format!(
+                    "Cannot check legacy database path {legacy_path}: {error}. Set LOTUS_DATABASE_PATH explicitly."
+                )));
+            }
+        }
+    }
+    Ok("data/lotus-server.db".into())
+}
+
 fn invalid_public_url() -> ServerError {
-    ServerError::Config("KB_PUBLIC_URL must be an HTTPS origin or an HTTP loopback origin".into())
+    ServerError::Config(
+        "LOTUS_PUBLIC_URL must be an HTTPS origin or an HTTP loopback origin".into(),
+    )
 }
 
 fn validate_public_origin(value: &str) -> Result<String, ServerError> {

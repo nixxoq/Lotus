@@ -24,14 +24,14 @@
 namespace ui {
 namespace {
 QString autosavePath(const core::Vault &vault) {
-    return vault.rootPath() + QStringLiteral("/.kb/autosave.json");
+    return vault.rootPath() + QStringLiteral("/.lotus/autosave.json");
 }
 
-QString kindLabel(kb_sync::RevisionKind kind) {
+QString kindLabel(lotus_sync::RevisionKind kind) {
     switch (kind) {
-    case kb_sync::RevisionKind::Autosave: return QObject::tr("Autosave");
-    case kb_sync::RevisionKind::Restore: return QObject::tr("Restore");
-    case kb_sync::RevisionKind::Save: return QObject::tr("Save");
+    case lotus_sync::RevisionKind::Autosave: return QObject::tr("Autosave");
+    case lotus_sync::RevisionKind::Restore: return QObject::tr("Restore");
+    case lotus_sync::RevisionKind::Save: return QObject::tr("Save");
     }
     return {};
 }
@@ -111,9 +111,9 @@ void MainWindow::setAutosaveEnabled(bool enabled) {
 
 bool MainWindow::finishHistoryRecovery() {
     if (!m_history_recovery_pending) return true;
-    const auto native = kb_sync::recoverPendingFileWrites(m_vault);
+    const auto native = lotus_sync::recoverPendingFileWrites(m_vault);
     QString error = native.error;
-    if (!native.success || !kb_sync::recoverRevisionIntents(m_change_queue, m_vault, &error)) {
+    if (!native.success || !lotus_sync::recoverRevisionIntents(m_change_queue, m_vault, &error)) {
         showProjectionError(error);
         return false;
     }
@@ -123,12 +123,12 @@ bool MainWindow::finishHistoryRecovery() {
 }
 
 core::SaveResult MainWindow::saveDocumentRevision(const std::shared_ptr<DocumentSession> &session,
-                                                  const kb_sync::LocalDocument &document, const QByteArray &bytes) {
-    const auto native = kb_sync::recoverPendingFileWrites(m_vault);
+                                                  const lotus_sync::LocalDocument &document, const QByteArray &bytes) {
+    const auto native = lotus_sync::recoverPendingFileWrites(m_vault);
     if (!native.success) return {false, native.error, native.preserved_path};
     if (!finishHistoryRecovery()) return {false, m_projection_error, {}};
     QString error;
-    if (!kb_sync::recoverRevisionIntent(m_change_queue, m_vault, document.local_id, &error))
+    if (!lotus_sync::recoverRevisionIntent(m_change_queue, m_vault, document.local_id, &error))
         return {false, error, {}};
 
     const auto reason = session->owner->saveReason();
@@ -143,12 +143,12 @@ core::SaveResult MainWindow::saveDocumentRevision(const std::shared_ptr<Document
 
     QString revisionId;
     if (reason != editor::SaveReason::Projection) {
-        const auto kind = reason == editor::SaveReason::Autosave ? kb_sync::RevisionKind::Autosave :
-            reason == editor::SaveReason::Restore ? kb_sync::RevisionKind::Restore : kb_sync::RevisionKind::Save;
+        const auto kind = reason == editor::SaveReason::Autosave ? lotus_sync::RevisionKind::Autosave :
+            reason == editor::SaveReason::Restore ? lotus_sync::RevisionKind::Restore : lotus_sync::RevisionKind::Save;
         if (!m_change_queue.beginRevision(document.local_id, kind, bytes, &revisionId, false))
             return {false, m_change_queue.lastError(), {}};
     }
-    const auto written = kb_sync::writeDocumentFile(m_change_queue, m_vault, document, bytes);
+    const auto written = lotus_sync::writeDocumentFile(m_change_queue, m_vault, document, bytes);
     const auto preserved = written.preserved_path.isEmpty() ? native.preserved_path : written.preserved_path;
     if (!written.success) return {false, written.error, preserved};
     if (!m_change_queue.finishRevision(revisionId))
@@ -194,7 +194,7 @@ void MainWindow::onActionNoteHistory() {
     layout->addWidget(actions);
     connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
-    QList<kb_sync::RevisionInfo> remote;
+    QList<lotus_sync::RevisionInfo> remote;
     QString selected;
     std::optional<QByteArray> loaded;
     const auto display = [&](const QByteArray &bytes) {
@@ -225,7 +225,7 @@ void MainWindow::onActionNoteHistory() {
         }
     };
     const auto populate = [&] {
-        QList<kb_sync::RevisionInfo> rows = remote;
+        QList<lotus_sync::RevisionInfo> rows = remote;
         QSet<QString> seen;
         for (const auto &entry : std::as_const(remote)) seen.insert(entry.id);
         for (const auto &entry : m_change_queue.listRevisions(id)) {
@@ -252,16 +252,16 @@ void MainWindow::onActionNoteHistory() {
     };
     connect(list, &QListWidget::currentItemChanged, &dialog, choose);
     if (m_sync_worker) {
-        connect(m_sync_worker.get(), &kb_sync::SyncWorker::revisionHistoryChanged, &dialog,
+        connect(m_sync_worker.get(), &lotus_sync::SyncWorker::revisionHistoryChanged, &dialog,
             [&](const QString &document) { if (document == id && stillOpen()) populate(); });
-        connect(m_sync_worker.get(), &kb_sync::SyncWorker::revisionHistoryReady, &dialog,
-                [&](const QString &document, const QList<kb_sync::RevisionInfo> &entries, const QString &error) {
+        connect(m_sync_worker.get(), &lotus_sync::SyncWorker::revisionHistoryReady, &dialog,
+                [&](const QString &document, const QList<lotus_sync::RevisionInfo> &entries, const QString &error) {
             if (document != id || !stillOpen()) return;
             remote = entries;
             populate();
             if (!error.isEmpty()) status->setText(error);
         });
-        connect(m_sync_worker.get(), &kb_sync::SyncWorker::revisionBodyReady, &dialog,
+        connect(m_sync_worker.get(), &lotus_sync::SyncWorker::revisionBodyReady, &dialog,
                 [&](const QString &document, const QString &revision, const QByteArray &bytes, const QString &error) {
             if (document != id || revision != selected || !stillOpen()) return;
             if (!error.isEmpty()) status->setText(error);
@@ -292,7 +292,7 @@ void MainWindow::onActionNoteHistory() {
             if (owner->toPlainText() != before) continue;
             if (owner->savedBytes() == bytes) { dialog.accept(); return; }
             QString returnPoint;
-            if (!m_change_queue.beginRevision(id, kb_sync::RevisionKind::Save, owner->savedBytes(), &returnPoint) ||
+            if (!m_change_queue.beginRevision(id, lotus_sync::RevisionKind::Save, owner->savedBytes(), &returnPoint) ||
                 !m_change_queue.finishRevision(returnPoint)) {
                 status->setText(m_change_queue.lastError());
                 return;

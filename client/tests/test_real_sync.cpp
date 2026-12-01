@@ -58,7 +58,7 @@
 #include <QTextDocument>
 #include <QUuid>
 
-using namespace kb_sync;
+using namespace lotus_sync;
 
 class RegistrationReplyLossTransport : public HttpSyncTransport {
 public:
@@ -216,32 +216,32 @@ bool TestRealSync::waitForHealth(int timeout_ms) {
 }
 
 void TestRealSync::initTestCase() {
-    if (qEnvironmentVariableIsSet("KB_TEST_CHECKLIST_PEER")) return;
+    if (qEnvironmentVariableIsSet("LOTUS_TEST_CHECKLIST_PEER")) return;
     QVERIFY(m_server_dir.isValid());
 
     m_port = findFreePort();
     m_base_url = QUrl(QStringLiteral("http://127.0.0.1:%1").arg(m_port));
     m_transport = std::make_shared<HttpSyncTransport>(m_base_url, 5000);
 
-    QString server_bin = QStringLiteral(KB_SERVER_BIN);
-    QVERIFY2(QFile::exists(server_bin), "kb_server binary does not exist");
+    QString server_bin = QStringLiteral(LOTUS_SERVER_BIN);
+    QVERIFY2(QFile::exists(server_bin), "lotus_server binary does not exist");
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("KB_BIND_ADDRESS"), QStringLiteral("127.0.0.1:%1").arg(m_port));
-    env.insert(QStringLiteral("KB_DATABASE_PATH"), m_server_dir.filePath(QStringLiteral("server.db")));
-    env.insert(QStringLiteral("KB_STORAGE_PATH"), m_server_dir.filePath(QStringLiteral("storage")));
-    env.insert(QStringLiteral("KB_JWT_SECRET"),
+    env.insert(QStringLiteral("LOTUS_BIND_ADDRESS"), QStringLiteral("127.0.0.1:%1").arg(m_port));
+    env.insert(QStringLiteral("LOTUS_DATABASE_PATH"), m_server_dir.filePath(QStringLiteral("server.db")));
+    env.insert(QStringLiteral("LOTUS_STORAGE_PATH"), m_server_dir.filePath(QStringLiteral("storage")));
+    env.insert(QStringLiteral("LOTUS_JWT_SECRET"),
                QStringLiteral("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
-    env.insert(QStringLiteral("KB_PBKDF2_ITERATIONS"), QStringLiteral("1000"));
-    env.remove(QStringLiteral("KB_SYNC_PRUNE"));
-    env.remove(QStringLiteral("KB_PUBLIC_URL"));
+    env.insert(QStringLiteral("LOTUS_PBKDF2_ITERATIONS"), QStringLiteral("1000"));
+    env.remove(QStringLiteral("LOTUS_SYNC_PRUNE"));
+    env.remove(QStringLiteral("LOTUS_PUBLIC_URL"));
 
     m_server_proc.setProcessEnvironment(env);
     m_server_proc.setProgram(server_bin);
     m_server_proc.start();
 
-    QVERIFY2(m_server_proc.waitForStarted(5000), "Failed to start kb_server process");
-    QVERIFY2(waitForHealth(8000), "kb_server failed to respond to /health in time");
+    QVERIFY2(m_server_proc.waitForStarted(5000), "Failed to start lotus_server process");
+    QVERIFY2(waitForHealth(8000), "lotus_server failed to respond to /health in time");
     // Reuse one attachment owner so the full suite stays within the real 30-auth/IP/minute policy.
     m_attachment_owner = m_transport->registerUser("attachment_fixture_" + QUuid::createUuid().toString(QUuid::WithoutBraces), "P@ssword123");
     QVERIFY2(m_attachment_owner.success, qPrintable(m_attachment_owner.error_message));
@@ -257,11 +257,11 @@ void TestRealSync::test_idle_peer_receives_saved_checklist() {
     const QString offlineEdit = QString::fromUtf8(" offline Я😀");
     const QString afterReconnect = typed + offlineEdit;
     constexpr int liveTimeout = 4000;
-    const bool isPeer = qEnvironmentVariableIsSet("KB_TEST_CHECKLIST_PEER");
+    const bool isPeer = qEnvironmentVariableIsSet("LOTUS_TEST_CHECKLIST_PEER");
     QTemporaryDir root, coordination;
     QVERIFY(root.isValid());
     QVERIFY(coordination.isValid());
-    const QDir markers(isPeer ? qEnvironmentVariable("KB_TEST_PEER_EXCHANGE") : coordination.path());
+    const QDir markers(isPeer ? qEnvironmentVariable("LOTUS_TEST_PEER_EXCHANGE") : coordination.path());
     const auto has = [&](const QString &name) { return markers.exists(name); };
     const auto mark = [&](const QString &name, const QByteArray &bytes = QByteArray("ready")) {
         QSaveFile file(markers.filePath(name));
@@ -297,8 +297,8 @@ void TestRealSync::test_idle_peer_receives_saved_checklist() {
     };
 
     if (isPeer) {
-        window.configureSync(QUrl(qEnvironmentVariable("KB_TEST_SERVER")),
-                             qEnvironmentVariable("KB_TEST_TOKEN"), qEnvironmentVariable("KB_TEST_VAULT"));
+        window.configureSync(QUrl(qEnvironmentVariable("LOTUS_TEST_SERVER")),
+                             qEnvironmentVariable("LOTUS_TEST_TOKEN"), qEnvironmentVariable("LOTUS_TEST_VAULT"));
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(root.filePath(note)), 12000);
         QVERIFY(window.openFile(root.filePath(note)));
         source->trigger();
@@ -336,7 +336,7 @@ void TestRealSync::test_idle_peer_receives_saved_checklist() {
         QVERIFY(browser->toPlainText().trimmed().endsWith(QStringLiteral("x")));
         QVERIFY(mark("saw-typing"));
 
-        const auto ownerName = qEnvironmentVariable("KB_TEST_OWNER_NAME");
+        const auto ownerName = qEnvironmentVariable("LOTUS_TEST_OWNER_NAME");
         QTRY_VERIFY_WITH_TIMEOUT(browser->accessibleDescription().contains(ownerName), 6000);
         const auto selection = browser->document()->find(QStringLiteral("Ready"));
         QVERIFY(!selection.isNull());
@@ -445,12 +445,12 @@ void TestRealSync::test_idle_peer_receives_saved_checklist() {
 
     QProcess child;
     auto env = QProcessEnvironment::systemEnvironment();
-    env.insert("KB_TEST_CHECKLIST_PEER", "1");
-    env.insert("KB_TEST_SERVER", m_base_url.toString());
-    env.insert("KB_TEST_TOKEN", peer.token);
-    env.insert("KB_TEST_VAULT", vault.vault_id);
-    env.insert("KB_TEST_PEER_EXCHANGE", coordination.path());
-    env.insert("KB_TEST_OWNER_NAME", owner.username);
+    env.insert("LOTUS_TEST_CHECKLIST_PEER", "1");
+    env.insert("LOTUS_TEST_SERVER", m_base_url.toString());
+    env.insert("LOTUS_TEST_TOKEN", peer.token);
+    env.insert("LOTUS_TEST_VAULT", vault.vault_id);
+    env.insert("LOTUS_TEST_PEER_EXCHANGE", coordination.path());
+    env.insert("LOTUS_TEST_OWNER_NAME", owner.username);
     QVERIFY(!owner.username.isEmpty());
     child.setProcessEnvironment(env);
     child.setProcessChannelMode(QProcess::MergedChannels);
@@ -976,7 +976,7 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
         }
 
         // Wait for SyncWorker to push change
-        QSignalSpy spy_alice(alice_win.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_alice(alice_win.syncWorker(), &lotus_sync::SyncWorker::syncCompleted);
         alice_win.triggerSync();
         QTRY_VERIFY_WITH_TIMEOUT(!spy_alice.isEmpty(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(alice_win.changeQueue().pendingCount(), 0, 10000);
@@ -1006,8 +1006,8 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
         bob_win.configureSync(m_base_url, auth.token, server_vault_id);
         QVERIFY(bob_win.openFile(bob_note_path));
 
-        QSignalSpy spy_bob_applied(bob_win.syncWorker(), &kb_sync::SyncWorker::remoteDeltasApplied);
-        QSignalSpy spy_bob_done(bob_win.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_bob_applied(bob_win.syncWorker(), &lotus_sync::SyncWorker::remoteDeltasApplied);
+        QSignalSpy spy_bob_done(bob_win.syncWorker(), &lotus_sync::SyncWorker::syncCompleted);
 
         bob_win.triggerSync();
         QTRY_VERIFY_WITH_TIMEOUT(!spy_bob_done.isEmpty(), 10000);
@@ -1062,7 +1062,7 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
 
         // Reconnect to live server
         alice_restarted.configureSync(m_base_url, auth.token, server_vault_id);
-        QSignalSpy spy_restarted(alice_restarted.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_restarted(alice_restarted.syncWorker(), &lotus_sync::SyncWorker::syncCompleted);
         alice_restarted.triggerSync();
         QVERIFY(spy_restarted.wait(5000));
         QCOMPARE(alice_restarted.changeQueue().pendingCount(), 0);
@@ -1075,7 +1075,7 @@ void TestRealSync::test_real_full_application_pipeline_and_restart() {
         bob_win.configureSync(m_base_url, auth.token, server_vault_id);
         QVERIFY(bob_win.openFile(bob_note_path));
 
-        QSignalSpy spy_bob(bob_win.syncWorker(), &kb_sync::SyncWorker::syncCompleted);
+        QSignalSpy spy_bob(bob_win.syncWorker(), &lotus_sync::SyncWorker::syncCompleted);
         bob_win.triggerSync();
         QVERIFY(spy_bob.wait(5000));
 
@@ -1395,7 +1395,7 @@ void TestRealSync::test_real_first_enrollment_retries_committed_registration() {
     QCOMPARE(note.write(text.toUtf8()), text.toUtf8().size());
     note.close();
     ChangeQueue queue(QStringLiteral("real_registration_retry"));
-    QVERIFY(queue.open(dir.filePath(QStringLiteral(".kb/queue.sqlite"))));
+    QVERIFY(queue.open(dir.filePath(QStringLiteral(".lotus/queue.sqlite"))));
     core::Vault local(dir.path());
     QString error;
     QVERIFY2(SyncSession::prepareLocalDocuments(queue, local, QStringLiteral("offline"), {}, &error), qPrintable(error));
@@ -2015,7 +2015,7 @@ void TestRealSync::test_committed_delta_reply_loss_then_remote_delete_republishe
         QCOMPARE(file.write(expected), expected.size());
     }
     ChangeQueue queue(QStringLiteral("delete_after_lost_ack"));
-    QVERIFY(queue.open(dir.filePath(QStringLiteral(".kb/queue.sqlite"))));
+    QVERIFY(queue.open(dir.filePath(QStringLiteral(".lotus/queue.sqlite"))));
     core::Vault local(dir.path());
     QString error;
     QVERIFY2(SyncSession::prepareLocalDocuments(queue, local, QStringLiteral("offline"), {}, &error), qPrintable(error));
@@ -2113,7 +2113,7 @@ void TestRealSync::test_real_attachment_two_application_windows_and_restart() {
         QVERIFY(!progress.isEmpty());
         struct PreviewProbe : ui::VaultPreviewBrowser { using VaultPreviewBrowser::loadResource; } preview;
         preview.setNote(second.path(), "guide.md");
-        const auto url = QUrl("kb:///" + QString::fromLatin1(QUrl::toPercentEncoding(QString::fromUtf8("assets/Картинка.png"))));
+        const auto url = QUrl("lotus-note:///" + QString::fromLatin1(QUrl::toPercentEncoding(QString::fromUtf8("assets/Картинка.png"))));
         QCOMPARE(qvariant_cast<QImage>(preview.loadResource(QTextDocument::ImageResource, url)).size(), QSize(4, 3));
         auto *action = b.findChild<QAction *>("attachmentsAction");
         QVERIFY(action); action->trigger();
@@ -2277,7 +2277,7 @@ esac
         }
     }, [&] { settings->trigger(); });
     QVERIFY(named);
-    const auto ownerConfig = QJsonDocument::fromJson(read(aDir.filePath(".kb/sync_config.json"))).object();
+    const auto ownerConfig = QJsonDocument::fromJson(read(aDir.filePath(".lotus/sync_config.json"))).object();
     const auto vault = ownerConfig.value("server_vault_id").toString();
     QVERIFY(!QUuid(vault).isNull());
     QCOMPARE(ownerConfig.value("account_id").toString(), m_attachment_owner.user_id);
@@ -2329,7 +2329,7 @@ esac
     }, [&] { join->trigger(); });
     QVERIFY2(dialogError.isEmpty(), qPrintable(dialogError));
     QVERIFY(folderChosen);
-    const auto viewerConfig = QJsonDocument::fromJson(read(bDir.filePath(".kb/sync_config.json"))).object();
+    const auto viewerConfig = QJsonDocument::fromJson(read(bDir.filePath(".lotus/sync_config.json"))).object();
     QCOMPARE(viewerConfig.value("server_vault_id").toString(), vault);
     QCOMPARE(viewerConfig.value("account_id").toString(), viewer.user_id);
     QCOMPARE(viewerConfig.value("role").toString(), QStringLiteral("viewer"));
@@ -2405,7 +2405,7 @@ esac
     QVERIFY(removedName.contains(u"Invite UI integration"));
     QVERIFY(guest->editor()->filePath().isEmpty());
     QVERIFY(guest->isVisible());
-    const auto blocked = QJsonDocument::fromJson(read(bDir.filePath(".kb/sync_config.json"))).object();
+    const auto blocked = QJsonDocument::fromJson(read(bDir.filePath(".lotus/sync_config.json"))).object();
     QVERIFY(blocked.value("access_revoked").toBool());
     QCOMPARE(read(bPath), QByteArray("Shared original\nEditor update\n"));
     QTRY_VERIFY_WITH_TIMEOUT(!owner->editor()->accessibleDescription().contains(viewer.username), 6000);
@@ -2476,7 +2476,7 @@ void TestRealSync::test_revoked_editor_keeps_draft_when_recovery_write_fails() {
     guest.editor()->insertPlainText(QStringLiteral(" unsaved"));
     QVERIFY(guest.editor()->document()->isModified());
 
-    const auto recovery = root.filePath(".kb/recovery");
+    const auto recovery = root.filePath(".lotus/recovery");
     const auto backup = recovery + u".before";
     QVERIFY(QDir().mkpath(recovery));
     QVERIFY(QDir().rename(recovery, backup));
@@ -2567,7 +2567,7 @@ void TestRealSync::test_real_attachment_cancel_pending_file_before_it_starts() {
     QTemporaryDir root; QVERIFY(QDir().mkpath(root.filePath("assets")));
     { QFile file(root.filePath("assets/a.bin")); QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(QByteArray(2 * 1024 * 1024, 'a')), qint64(2 * 1024 * 1024)); }
     { QFile file(root.filePath("assets/b.bin")); QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write("keep local"), qint64(10)); }
-    ChangeQueue queue; QVERIFY(queue.open(root.filePath(".kb/queue.sqlite")));
+    ChangeQueue queue; QVERIFY(queue.open(root.filePath(".lotus/queue.sqlite")));
     auto transport = std::make_shared<CancelDuringUpload>(m_base_url);
     SyncWorker worker(queue.databasePath(), transport);
     worker.setAuthToken(auth.token); worker.configureVault(root.path(), remote.vault_id);
@@ -2618,7 +2618,7 @@ void TestRealSync::test_real_attachment_idle_cancellations_do_not_reenter() {
         AttachmentSync seed(root.path(), remote.vault_id, transport); QVERIFY(seed.open(&error));
         QVERIFY(!seed.synchronize(auth.token, &error)); QCOMPARE(seed.statuses().size(), 2);
     }
-    ChangeQueue queue; QVERIFY(queue.open(root.filePath(".kb/queue.sqlite")));
+    ChangeQueue queue; QVERIFY(queue.open(root.filePath(".lotus/queue.sqlite")));
     SyncWorker worker(queue.databasePath(), transport);
     worker.setAuthToken(auth.token); worker.configureVault(root.path(), remote.vault_id);
     transport->cancel_another = [&worker] { worker.cancelAttachment("assets/c.bin"); };
@@ -2718,7 +2718,7 @@ void TestRealSync::test_restore_reconfirms_after_peer_edit() {
     QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), QStringLiteral("base first"), 6500);
     const auto revisions = a.changeQueue().listRevisions(id);
     QVERIFY(revisions.size() >= 4);
-    QCOMPARE(revisions.front().kind, kb_sync::RevisionKind::Restore);
+    QCOMPARE(revisions.front().kind, lotus_sync::RevisionKind::Restore);
     QCOMPARE(a.changeQueue().revisionBody(id, revisions.at(1).id).value(), beforeRestore.toUtf8());
     editor->undo();
     QCOMPARE(editor->toPlainText(), beforeRestore);
@@ -2999,7 +2999,7 @@ void TestRealSync::test_compacted_document_bootstraps_from_real_server() {
     m_server_proc.terminate();
     QVERIFY(m_server_proc.waitForFinished(5000));
     auto env = m_server_proc.processEnvironment();
-    env.insert("KB_SYNC_PRUNE", "1");
+    env.insert("LOTUS_SYNC_PRUNE", "1");
     m_server_proc.setProcessEnvironment(env);
     m_server_proc.start();
     QVERIFY(m_server_proc.waitForStarted(5000));

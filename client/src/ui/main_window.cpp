@@ -384,13 +384,19 @@ void MainWindow::resetVault() {
     m_file_tree->hide();
     if (auto *action = findChild<QAction *>("closeRemovedVaultAction")) action->setVisible(false);
     refreshWorkspace();
-    setWindowTitle(tr("LocalFirstKB"));
+    setWindowTitle(tr("Lotus"));
 }
 
 bool MainWindow::openVault(const QString &vault_path) {
+
     core::Vault next_vault;
     if (!next_vault.open(vault_path)) {
         m_status_label->setText(QStringLiteral("Failed to open vault path: ") + vault_path);
+        return false;
+    }
+    QString legacy_error;
+    if (!next_vault.checkLegacyMetadata(&legacy_error)) {
+        m_status_label->setText(legacy_error);
         return false;
     }
     if (m_removal_in_progress) {
@@ -404,10 +410,10 @@ bool MainWindow::openVault(const QString &vault_path) {
     m_local_vault_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_plugin_manager.setVaultRoot(m_vault.rootPath());
 
-    // Initialize local index database in .kb/index.db
-    const QString kb_dir = m_vault.rootPath() + QStringLiteral("/.kb");
-    if (!m_index_db.open(kb_dir + QStringLiteral("/index.db")) ||
-        !m_change_queue.open(kb_dir + QStringLiteral("/sync_queue.sqlite")) || !m_change_queue.recover()) {
+    // Initialize local index database in .lotus/index.db
+    const QString lotus_dir = m_vault.rootPath() + QStringLiteral("/.lotus");
+    if (!m_index_db.open(lotus_dir + QStringLiteral("/index.db")) ||
+        !m_change_queue.open(lotus_dir + QStringLiteral("/sync_queue.sqlite")) || !m_change_queue.recover()) {
         showPersistenceError(QStringLiteral("Cannot open the vault databases; the vault remains closed."));
         m_index_db.close();
         m_change_queue.close();
@@ -418,9 +424,9 @@ bool MainWindow::openVault(const QString &vault_path) {
     m_fs_model->setRootPath(m_vault.rootPath());
     m_file_tree->setRootIndex(m_fs_model->index(m_vault.rootPath()));
     m_file_tree->show();
-    setWindowTitle(QStringLiteral("Vault: %1 — Local-First Knowledge Base").arg(m_vault.name()));
+    setWindowTitle(QStringLiteral("Vault: %1 — Lotus").arg(m_vault.name()));
 
-    const auto replayed = kb_sync::recoverPendingFileWrites(m_vault);
+    const auto replayed = lotus_sync::recoverPendingFileWrites(m_vault);
     if (!replayed.success) showProjectionError(replayed.error);
     else if (!replayed.preserved_path.isEmpty()) {
         m_warning_banner->setText(QStringLiteral("External file preserved at %1").arg(replayed.preserved_path));
@@ -428,7 +434,7 @@ bool MainWindow::openVault(const QString &vault_path) {
     }
     QString metadata_error;
     QSet<QString> blocked_moves;
-    const bool recovered_metadata = kb_sync::SyncSession::recoverLocalMetadata(
+    const bool recovered_metadata = lotus_sync::SyncSession::recoverLocalMetadata(
         m_change_queue, m_vault, &metadata_error, &blocked_moves);
     const auto recovery_error = metadata_error;
     if (!recovered_metadata && blocked_moves.isEmpty()) {
@@ -440,7 +446,7 @@ bool MainWindow::openVault(const QString &vault_path) {
     }
     QSet<QString> unresolved_moves;
     QStringList external_files;
-    if (!kb_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved_moves,
+    if (!lotus_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved_moves,
                                                   &external_files, &metadata_error)) {
         showProjectionError(metadata_error);
         m_index_db.close();
@@ -462,7 +468,7 @@ bool MainWindow::openVault(const QString &vault_path) {
     }
     // Settle history intents against the recovered Markdown before projecting a newer replica.
     m_history_recovery_pending = !replayed.success ||
-        !kb_sync::recoverRevisionIntents(m_change_queue, m_vault, &metadata_error);
+        !lotus_sync::recoverRevisionIntents(m_change_queue, m_vault, &metadata_error);
     if (m_history_recovery_pending && replayed.success) showProjectionError(metadata_error);
     const auto documents = m_change_queue.documents();
     if (!m_change_queue.lastError().isEmpty()) showPersistenceError(m_change_queue.lastError());
@@ -470,7 +476,7 @@ bool MainWindow::openVault(const QString &vault_path) {
         if (!m_history_recovery_pending && !unresolved_moves.contains(document.local_id)) materializeDocumentCheckpoint(document);
     }
     indexVaultNotes();
-    m_vault_search->setVault(kb_dir + QStringLiteral("/index.db"));
+    m_vault_search->setVault(lotus_dir + QStringLiteral("/index.db"));
     loadSyncConfig();
     loadAutosaveSetting();
 
@@ -478,12 +484,12 @@ bool MainWindow::openVault(const QString &vault_path) {
         onSyncFailed(QStringLiteral("External changes need a decision. Choose File > Resolve External Change."));
     else if (!m_active_session->failed) m_status_label->setText(QStringLiteral("Opened vault: ") + m_vault.rootPath());
 
-    if (core::ObsidianMigration::canMigrate(vault_path) && !QFile::exists(vault_path + QStringLiteral("/.kb/settings.json"))) {
+    if (core::ObsidianMigration::canMigrate(vault_path) && !QFile::exists(vault_path + QStringLiteral("/.lotus/settings.json"))) {
         QMessageBox::StandardButton reply = QMessageBox::question(
             this,
             QStringLiteral("Obsidian Vault Detected"),
             QStringLiteral("An Obsidian configuration (.obsidian) was detected in this vault.\n\n"
-                           "Would you like to import its preferences and hotkeys into .kb/settings.json?\n"
+                           "Would you like to import its preferences and hotkeys into .lotus/settings.json?\n"
                            "Original Obsidian configuration files will remain completely untouched."),
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::Yes
@@ -519,7 +525,7 @@ void MainWindow::showRecoveryArchiveResult(bool success, const QString &message,
 void MainWindow::onActionRecoveryStorage() {
     if (!m_vault.isOpen()) return;
     const auto root = m_vault.rootPath();
-    const auto directory = QDir(root).filePath(QStringLiteral(".kb/recovery"));
+    const auto directory = QDir(root).filePath(QStringLiteral(".lotus/recovery"));
     const auto generation = m_session_generation;
     const auto inventory = std::make_shared<core::RecoveryInventory>();
     auto *thread = QThread::create([root, directory, inventory] {
@@ -568,7 +574,7 @@ void MainWindow::onActionRecoveryStorage() {
                     if (m_session_generation != generation) { dialog->reject(); return; }
                     const auto parent = chooser->selectedFiles().value(0);
                     if (parent.isEmpty()) return;
-                    const auto destination = QDir(parent).filePath(QStringLiteral("LocalFirstKB-recovery-%1")
+                    const auto destination = QDir(parent).filePath(QStringLiteral("Lotus-recovery-%1")
                         .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
                     reviewRecoveryArchive(root, directory, destination, generation, dialog);
                 });
@@ -808,7 +814,7 @@ void MainWindow::saveGeoGebraState(WorkspaceView *view, const core::GeoGebraSpec
     });
 
     const QString root = m_vault.rootPath();
-    const QString recovery = QDir(root).filePath(QStringLiteral(".kb/recovery"));
+    const QString recovery = QDir(root).filePath(QStringLiteral(".lotus/recovery"));
 
     if (!published) {
         QString dest, err;
@@ -872,7 +878,7 @@ void MainWindow::exportGeoGebraAttachment(WorkspaceView *view, const core::GeoGe
     if (!m_vault.isOpen() || ggbBytes.isEmpty()) return;
 
     const QString root = m_vault.rootPath();
-    const QString recovery = QDir(root).filePath(QStringLiteral(".kb/recovery"));
+    const QString recovery = QDir(root).filePath(QStringLiteral(".lotus/recovery"));
     const QString base = QFileInfo(view->session->owner->filePath()).completeBaseName();
     QString rel, dest, err;
     for (int idx = 1; idx < 10000; ++idx) {
@@ -985,7 +991,7 @@ void MainWindow::importAttachment(const QString &source) {
     const auto insertion = editor()->textCursor();
     const auto result = std::make_shared<core::SaveResult>();
     auto *thread = QThread::create([source, destination, root, result] {
-        *result = core::AtomicFile::importFile(source, destination, root, QDir(root).filePath(QStringLiteral(".kb/recovery")));
+        *result = core::AtomicFile::importFile(source, destination, root, QDir(root).filePath(QStringLiteral(".lotus/recovery")));
     });
     connect(thread, &QThread::finished, this, [this, result, relative, destination, generation, document_id, insertion] {
         if (generation != m_session_generation) return;
@@ -1031,7 +1037,7 @@ void MainWindow::onActionAttachments() {
     entries->setObjectName(QStringLiteral("attachmentEntries"));
     entries->setHeaderLabels({QStringLiteral("Path"), QStringLiteral("State"), QStringLiteral("Bytes"), QStringLiteral("References"), QStringLiteral("Error")});
     layout->addWidget(entries);
-    const auto show = [entries, summary](const QList<kb_sync::AttachmentStatus> &statuses, const QString &error) {
+    const auto show = [entries, summary](const QList<lotus_sync::AttachmentStatus> &statuses, const QString &error) {
         QString selection;
         if (auto *current = entries->currentItem()) selection = current->text(0);
         entries->clear();
@@ -1078,12 +1084,12 @@ void MainWindow::onActionAttachments() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
     });
     if (m_sync_worker) {
-        connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentStatuses, dialog,
+        connect(m_sync_worker.get(), &lotus_sync::SyncWorker::attachmentStatuses, dialog,
             [this, dialog, generation, show](const auto &statuses, const QString &error) {
                 if (generation != m_session_generation) { dialog->reject(); return; }
                 show(statuses, error);
             });
-        connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentProgress, dialog,
+        connect(m_sync_worker.get(), &lotus_sync::SyncWorker::attachmentProgress, dialog,
             [entries](const QString &path, quint64 offset, quint64 size) {
                 auto items = entries->findItems(path, Qt::MatchExactly, 0);
                 auto *item = items.isEmpty() ? new QTreeWidgetItem(entries, {path}) : items.first();
@@ -1224,10 +1230,10 @@ bool MainWindow::attachEditorDocument() {
             if (!record || record->deleted || record->server_id.isEmpty()) return true;
             const auto stored = m_change_queue.getDocumentSnapshot(id);
             if (!m_change_queue.lastError().isEmpty()) return false;
-            auto replica = kb_sync::SynchronizedDocument::createShared();
+            auto replica = lotus_sync::SynchronizedDocument::createShared();
             replica->applyUpdate({stored.begin(), stored.end()});
             m_open_docs.insert(path, replica);
-            auto editorReplica = kb_sync::SynchronizedDocument::createShared();
+            auto editorReplica = lotus_sync::SynchronizedDocument::createShared();
             editorReplica->applyUpdate(replica->encodeUpdate());
             m_active_session->replica = std::move(editorReplica);
             m_active_session->id = id;
@@ -1238,7 +1244,7 @@ bool MainWindow::attachEditorDocument() {
         QSet<QString> unresolved;
         QStringList external;
         QString error;
-        if (!kb_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved, &external, &error))
+        if (!lotus_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &unresolved, &external, &error))
             throw std::runtime_error(error.toStdString());
         if (!unresolved.isEmpty() && external.contains(relative))
             throw std::runtime_error("Choose File > Resolve External Change before registering this file as a new note");
@@ -1258,13 +1264,13 @@ bool MainWindow::attachEditorDocument() {
         auto shared = m_open_docs.value(path);
         if (!shared && m_sync_worker) shared = m_sync_worker->registeredDocument(id);
         if (!shared) {
-            shared = kb_sync::SynchronizedDocument::createShared();
+            shared = lotus_sync::SynchronizedDocument::createShared();
             if (!stored.isEmpty()) shared->applyUpdate(std::vector<uint8_t>(stored.begin(), stored.end()));
         } else if (!stored.isEmpty()) {
             shared->applyUpdate({stored.begin(), stored.end()});
         }
         m_open_docs.insert(path, shared);
-        auto editor_document = kb_sync::SynchronizedDocument::createShared();
+        auto editor_document = lotus_sync::SynchronizedDocument::createShared();
         editor_document->applyUpdate(shared->encodeUpdate());
         if (stored.isEmpty()) {
             (void)editor_document->replaceText(m_editor->toPlainText().toStdString());
@@ -1355,7 +1361,7 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
     m_account_id = account;
     m_server_role = role;
     m_server_vault_name = vaultName;
-    QMap<QString, kb_sync::LocalDocument> settled_records;
+    QMap<QString, lotus_sync::LocalDocument> settled_records;
     for (const auto &record : m_change_queue.documents()) settled_records.insert(record.local_id, record);
     if (!m_change_queue.lastError().isEmpty()) return fail(m_change_queue.lastError());
     for (const auto &prior : prior_records) {
@@ -1381,19 +1387,19 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
     QStringList rewritten_ids;
     switch (action) {
     case PathAction::Rename:
-        changed = kb_sync::SyncSession::renameLocalDocument(m_change_queue, m_vault, id, destination, &failure,
+        changed = lotus_sync::SyncSession::renameLocalDocument(m_change_queue, m_vault, id, destination, &failure,
             ownedEditorPaths(), &rewritten_ids);
         break;
     case PathAction::Associate:
         for (const auto &update : m_change_queue.pendingRenameLinkProjections(true)) rewritten_ids.append(update.document_id);
         if (!m_change_queue.lastError().isEmpty()) return fail(m_change_queue.lastError());
-        changed = kb_sync::SyncSession::associateExternalMove(m_change_queue, m_vault, id, destination, &failure);
+        changed = lotus_sync::SyncSession::associateExternalMove(m_change_queue, m_vault, id, destination, &failure);
         break;
     case PathAction::KeepBoth:
-        changed = kb_sync::SyncSession::restoreMissingDocument(m_change_queue, m_vault, id, &failure);
+        changed = lotus_sync::SyncSession::restoreMissingDocument(m_change_queue, m_vault, id, &failure);
         break;
     case PathAction::ConfirmDeletion:
-        changed = kb_sync::SyncSession::confirmLocalDeletion(m_change_queue, m_vault, id, &failure);
+        changed = lotus_sync::SyncSession::confirmLocalDeletion(m_change_queue, m_vault, id, &failure);
         break;
     }
     if (changed) {
@@ -1412,7 +1418,7 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
             if (!m_change_queue.lastError().isEmpty()) return fail(m_change_queue.lastError());
             const auto old_path = m_vault.absolutePath(before->relative_path);
             auto shared = m_open_docs.value(old_path);
-            if (!shared) shared = kb_sync::SynchronizedDocument::createShared();
+            if (!shared) shared = lotus_sync::SynchronizedDocument::createShared();
             if (!state.isEmpty()) shared->applyUpdate({state.begin(), state.end()});
             m_open_docs.insert(old_path, shared);
 
@@ -1424,7 +1430,7 @@ bool MainWindow::changeDocumentPath(const QString &id, const QString &destinatio
                     m_editor->setReadOnly(true);
                     return fail(QStringLiteral("The move is recorded, but its file could not be reopened. Reopen the note to retry."));
                 }
-                m_active_session->replica = kb_sync::SynchronizedDocument::createShared();
+                m_active_session->replica = lotus_sync::SynchronizedDocument::createShared();
                 m_active_session->replica->applyUpdate(shared->encodeUpdate());
                 m_active_session->id = id;
                 m_active_session->pending = false;
@@ -1521,7 +1527,7 @@ void MainWindow::onActionResolveExternalMove() {
     QSet<QString> missing;
     QStringList candidates;
     QString scan_error;
-    if (!kb_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &missing, &candidates, &scan_error)) {
+    if (!lotus_sync::SyncSession::externalMoveCandidates(m_change_queue, m_vault, &missing, &candidates, &scan_error)) {
         onSyncFailed(scan_error);
         return;
     }
@@ -1595,7 +1601,7 @@ void MainWindow::onActionImportObsidian() {
 
     auto report = core::ObsidianMigration::migrate(m_vault.rootPath(), true);
     if (report.success) {
-        QString msg = QStringLiteral("Obsidian settings imported successfully into .kb/settings.json!\n\n"
+        QString msg = QStringLiteral("Obsidian settings imported successfully into .lotus/settings.json!\n\n"
                                      "• Preferences imported: %1\n"
                                      "• Hotkeys mapped: %2\n\n"
                                      "Original .obsidian files were preserved completely untouched.")
@@ -1924,7 +1930,7 @@ void MainWindow::clearResolvedProjectionError() {
 
 bool MainWindow::recoverPendingPathChanges(QString *error) {
     if (!m_path_resolution_pending) return true;
-    if (!kb_sync::SyncSession::recoverLocalMetadata(m_change_queue, m_vault, error)) return false;
+    if (!lotus_sync::SyncSession::recoverLocalMetadata(m_change_queue, m_vault, error)) return false;
     m_path_resolution_pending = false;
     if (m_active_session->id.isEmpty()) return true;
     const auto record = m_change_queue.document(m_active_session->id);
@@ -1988,7 +1994,7 @@ bool MainWindow::persistEditorChanges() {
             }
             const auto delta = m_active_session->replica->encodeUpdate(shared->stateVector());
             const QByteArray bytes(reinterpret_cast<const char *>(delta.data()), delta.size());
-            kb_sync::SyncEngine engine(m_change_queue, {});
+            lotus_sync::SyncEngine engine(m_change_queue, {});
             QString error;
             const QString vault = m_server_vault_id.isEmpty() ? m_local_vault_id : m_server_vault_id;
             if (!engine.persistLocalUpdate(vault, m_active_session->id, *shared, bytes,
@@ -2181,7 +2187,7 @@ void MainWindow::navigateNoteOffset(qsizetype position) {
 }
 
 void MainWindow::onPreviewLinkClicked(const QUrl &url) {
-    if (url.scheme() == u"kb-footnote") {
+    if (url.scheme() == u"lotus-footnote") {
         bool valid = false;
         const auto offset = url.path().mid(1).toLongLong(&valid);
         if (!valid || offset < 0 || !m_active_view) return;
@@ -2194,8 +2200,8 @@ void MainWindow::onPreviewLinkClicked(const QUrl &url) {
         navigateNoteOffset(offset);
         return;
     }
-    if (url.scheme() == QStringLiteral("kb") || url.isRelative() || url.isLocalFile()) {
-        const bool wiki = url.scheme() == QStringLiteral("kb");
+    if (url.scheme() == QStringLiteral("lotus-note") || url.isRelative() || url.isLocalFile()) {
+        const bool wiki = url.scheme() == QStringLiteral("lotus-note");
         const bool file_url = url.isLocalFile();
         const auto source = m_vault.relativePath(m_editor->filePath());
         const auto openNote = [&](const QString &path) {
@@ -2270,7 +2276,7 @@ void MainWindow::loadSyncConfig() {
     if (!m_vault.isOpen()) return;
     QByteArray bytes;
     QString error;
-    if (!core::AtomicFile::readMetadata(m_vault.rootPath() + QStringLiteral("/.kb/sync_config.json"), &bytes, &error)) {
+    if (!core::AtomicFile::readMetadata(m_vault.rootPath() + QStringLiteral("/.lotus/sync_config.json"), &bytes, &error)) {
         onSyncFailed(QStringLiteral("Cannot read sync settings: ") + error);
         return;
     }
@@ -2292,7 +2298,7 @@ void MainWindow::loadSyncConfig() {
         onSyncFailed(tr("Access was removed. Sign in to connect again if access has been restored."));
         return;
     }
-    if (m_account_id.isEmpty() || !kb_sync::sharingOrigin(url) || sharesPersonalStorage()) {
+    if (m_account_id.isEmpty() || !lotus_sync::sharingOrigin(url) || sharesPersonalStorage()) {
         onSyncFailed(tr("Sign in once to reconnect this vault."));
         return;
     }
@@ -2300,11 +2306,11 @@ void MainWindow::loadSyncConfig() {
     const quint64 generation = m_session_generation;
     const QPointer<MainWindow> receiver(this);
     m_credentials_thread = QThread::create([receiver, generation, url, vault, account] {
-        const auto token = kb_sync::CredentialStore::load(url.toString(), vault, account);
-        kb_sync::HttpSyncTransport::VaultAccess vaultAccess;
+        const auto token = lotus_sync::CredentialStore::load(url.toString(), vault, account);
+        lotus_sync::HttpSyncTransport::VaultAccess vaultAccess;
         bool removed = false;
         if (!token.isEmpty() && !QThread::currentThread()->isInterruptionRequested()) {
-            kb_sync::HttpSyncTransport http(url);
+            lotus_sync::HttpSyncTransport http(url);
             const auto access = http.listVaults(token);
             for (const auto &item : access.vaults) if (item.id == vault) { vaultAccess = item; break; }
             removed = access.error.isEmpty() && vaultAccess.id.isEmpty();
@@ -2409,7 +2415,7 @@ bool MainWindow::closeRemovedVault() {
     QString directory;
     if (dirty) {
         const auto folder = QStringLiteral("Access removed %1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        directory = QDir(m_vault.rootPath()).filePath(QStringLiteral(".kb/recovery/") + folder);
+        directory = QDir(m_vault.rootPath()).filePath(QStringLiteral(".lotus/recovery/") + folder);
         QString error;
         if (!saveRemovedVaultEdits(directory, &error)) {
             QMessageBox failed(QMessageBox::Warning, tr("Save recovered edits"),
@@ -2454,7 +2460,7 @@ bool MainWindow::saveSyncConfig() {
                              {"account_id", m_account_id}, {"role", m_server_role},
                              {"vault_name", m_server_vault_name}, {"access_revoked", m_access_revoked}};
     const auto result = core::AtomicFile::writeAtomic(
-        m_vault.rootPath() + QStringLiteral("/.kb/sync_config.json"), QJsonDocument(object).toJson());
+        m_vault.rootPath() + QStringLiteral("/.lotus/sync_config.json"), QJsonDocument(object).toJson());
     if (!result.success) onSyncFailed(QStringLiteral("Cannot save sync settings: ") + result.error_message);
     return result.success;
 }
@@ -2479,7 +2485,7 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
     if (!m_vault.isOpen() || token.isEmpty() || vault.isEmpty() ||
         (effective != u"owner" && effective != u"editor" && effective != u"viewer")) return false;
     if (!id.isEmpty()) {
-        const auto origin = kb_sync::sharingOrigin(url);
+        const auto origin = lotus_sync::sharingOrigin(url);
         QString error;
         if (!origin || !m_change_queue.bindRemoteVault(origin->toString(QUrl::FullyEncoded), vault, &error)) {
             onSyncFailed(error.isEmpty() ? tr("Cannot bind this local folder to the selected remote vault.") : error);
@@ -2506,13 +2512,13 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         return false;
     }
 
-    m_sync_transport = std::make_shared<kb_sync::HttpSyncTransport>(url);
-    m_sync_worker = std::make_unique<kb_sync::SyncWorker>(m_change_queue.databasePath(), m_sync_transport, this);
+    m_sync_transport = std::make_shared<lotus_sync::HttpSyncTransport>(url);
+    m_sync_worker = std::make_unique<lotus_sync::SyncWorker>(m_change_queue.databasePath(), m_sync_transport, this);
     m_sync_worker->setAuthToken(token);
     m_sync_worker->configureVault(m_vault.rootPath(), vault, viewerVault());
     m_sync_worker->requireLocalPreparation();
     const quint64 generation = m_session_generation;
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::localPreparationRequested, this, [this, generation] {
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::localPreparationRequested, this, [this, generation] {
         if (m_session_generation != generation || !m_sync_worker) return;
         const bool prepared = persistAllEditors() && prepareLocalSync();
         QSet<QString> protected_ids, locally_edited_ids;
@@ -2522,15 +2528,15 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         }
         m_sync_worker->completeLocalPreparation(prepared, protected_ids, m_sync_error, locally_edited_ids);
     });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentProgress, this,
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::attachmentProgress, this,
         [this, generation](const QString &path, quint64 offset, quint64 size) {
             if (m_session_generation != generation) return;
             m_status_label->setText(QStringLiteral("Attachment %1: %2 / %3 bytes").arg(path).arg(offset).arg(size));
             for (auto &status : m_attachment_statuses) if (status.path == path) { status.offset = offset; status.total_size = size; }
             refreshAttachments();
         });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::attachmentStatuses, this,
-        [this, generation](const QList<kb_sync::AttachmentStatus> &statuses, const QString &error) {
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::attachmentStatuses, this,
+        [this, generation](const QList<lotus_sync::AttachmentStatus> &statuses, const QString &error) {
             if (m_session_generation != generation) return;
             QHash<QString, QString> previouslyPublished;
             for (const auto &status : std::as_const(m_attachment_statuses))
@@ -2561,22 +2567,22 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
             }
             updatePreview();
         });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::syncStarted, this, [this, generation] {
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::syncStarted, this, [this, generation] {
         if (m_session_generation == generation) onSyncStarted();
     });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::syncCompleted, this, [this, generation](int flushed, int pulled) {
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::syncCompleted, this, [this, generation](int flushed, int pulled) {
         if (m_session_generation == generation) onSyncCompleted(flushed, pulled);
     });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::membershipCheckNeeded, this, [this, generation] {
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::membershipCheckNeeded, this, [this, generation] {
         if (generation == m_session_generation) checkVaultMembership();
     });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::syncFailed, this, [this, generation](const QString &error) {
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::syncFailed, this, [this, generation](const QString &error) {
         if (m_session_generation == generation) onSyncFailed(error);
     });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::remoteDeltasApplied, this, [this, generation](const QString &id) {
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::remoteDeltasApplied, this, [this, generation](const QString &id) {
         if (m_session_generation == generation) onRemoteDeltasApplied(id);
     });
-    connect(m_sync_worker.get(), &kb_sync::SyncWorker::documentMetadataChanged, this,
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::documentMetadataChanged, this,
             [this, generation](const QString &id, const QString &old_path, const QString &new_path, bool deleted) {
         if (m_session_generation == generation) onDocumentMetadataChanged(id, old_path, new_path, deleted);
     });
@@ -2585,22 +2591,22 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         if (!id.isEmpty()) m_sync_worker->registerDocument(id, entry.value());
     }
     m_sync_worker->start(5000);
-    m_live = std::make_unique<kb_sync::LiveChannel>(url, vault, token);
-    connect(m_live.get(), &kb_sync::LiveChannel::statusChanged, this, [this](const QString &status) {
+    m_live = std::make_unique<lotus_sync::LiveChannel>(url, vault, token);
+    connect(m_live.get(), &lotus_sync::LiveChannel::statusChanged, this, [this](const QString &status) {
         m_live_connection_status = status;
         refreshLiveStatus();
     });
-    connect(m_live.get(), &kb_sync::LiveChannel::subscribed, this, [this](const QSet<QString> &documents) {
+    connect(m_live.get(), &lotus_sync::LiveChannel::subscribed, this, [this](const QSet<QString> &documents) {
         QSet<QString> local;
         for (const auto &id : documents) if (m_live_documents.contains(id)) local.insert(m_live_documents.value(id));
         m_sync_worker->requestLiveSync(local, true);
         m_presence_heartbeat->start();
         queuePresence();
     });
-    connect(m_live.get(), &kb_sync::LiveChannel::deltaCommitted, this, [this](const QString &id) {
+    connect(m_live.get(), &lotus_sync::LiveChannel::deltaCommitted, this, [this](const QString &id) {
         if (m_live_documents.contains(id)) m_sync_worker->requestLiveSync({m_live_documents.value(id)});
     });
-    connect(m_live.get(), &kb_sync::LiveChannel::peerPresence, this,
+    connect(m_live.get(), &lotus_sync::LiveChannel::peerPresence, this,
         [this](const QString &document, const QString &participant, const QString &name,
                const QByteArray &anchor, const QByteArray &head) {
             const auto local = m_live_documents.value(document);
@@ -2611,7 +2617,7 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
                 std::chrono::duration_cast<std::chrono::milliseconds>(now).count() + 15000});
             refreshPeers(session);
         });
-    connect(m_live.get(), &kb_sync::LiveChannel::peerLeft, this, [this](const QString &document, const QString &participant) {
+    connect(m_live.get(), &lotus_sync::LiveChannel::peerLeft, this, [this](const QString &document, const QString &participant) {
         const auto local = m_live_documents.value(document);
         if (auto peers = m_peers.find(local); peers != m_peers.end()) {
             peers->remove(participant);
@@ -2619,11 +2625,11 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         }
         if (auto session = sessionForId(local)) refreshPeers(session);
     });
-    connect(m_live.get(), &kb_sync::LiveChannel::disconnected, this, [this] {
+    connect(m_live.get(), &lotus_sync::LiveChannel::disconnected, this, [this] {
         clearPresence();
         checkVaultMembership();
     });
-    connect(m_live.get(), &kb_sync::LiveChannel::accessRevoked, this, [this, generation] {
+    connect(m_live.get(), &lotus_sync::LiveChannel::accessRevoked, this, [this, generation] {
         if (generation == m_session_generation) handleAccessRemoved();
     }, Qt::QueuedConnection);
     refreshLiveDocuments();
@@ -2762,7 +2768,7 @@ bool MainWindow::prepareLocalSync() {
         return false;
     }
     QString error;
-    if (!kb_sync::SyncSession::prepareLocalDocuments(m_change_queue, m_vault, m_local_vault_id, owned, &error)) {
+    if (!lotus_sync::SyncSession::prepareLocalDocuments(m_change_queue, m_vault, m_local_vault_id, owned, &error)) {
         onSyncFailed(error);
         return false;
     }
@@ -2771,7 +2777,7 @@ bool MainWindow::prepareLocalSync() {
         onSyncFailed(m_change_queue.lastError());
         return false;
     }
-    QMap<QString, kb_sync::LocalDocument> previous;
+    QMap<QString, lotus_sync::LocalDocument> previous;
     for (const auto &record : before) previous.insert(record.local_id, record);
     for (const auto &record : after) {
         const auto prior = previous.value(record.local_id);
@@ -2787,7 +2793,7 @@ bool MainWindow::prepareLocalSync() {
             return false;
         }
         try {
-            if (!shared) shared = kb_sync::SynchronizedDocument::createShared();
+            if (!shared) shared = lotus_sync::SynchronizedDocument::createShared();
             shared->applyUpdate({bytes.begin(), bytes.end()});
             m_open_docs.insert(path, shared);
             if (m_sync_worker) m_sync_worker->registerDocument(record.local_id, shared);
@@ -2884,9 +2890,9 @@ bool MainWindow::saveRecoveredEditor() {
     return !m_active_session->failed;
 }
 
-bool MainWindow::materializeDocumentCheckpoint(const kb_sync::LocalDocument &document) {
+bool MainWindow::materializeDocumentCheckpoint(const lotus_sync::LocalDocument &document) {
     if (!finishHistoryRecovery()) return false;
-    const auto recovered = kb_sync::materializeCheckpoint(m_change_queue, m_vault, m_index_db, document);
+    const auto recovered = lotus_sync::materializeCheckpoint(m_change_queue, m_vault, m_index_db, document);
     if (!recovered.success) {
         m_failed_checkpoint_projections.insert(document.local_id);
         showProjectionError(recovered.error);
@@ -2940,7 +2946,7 @@ void MainWindow::onRemoteDeltasApplied(const QString &document_id) {
         auto shared = m_open_docs.value(path);
         if (!shared && m_sync_worker) shared = m_sync_worker->registeredDocument(document_id);
         if (!shared) {
-            shared = kb_sync::SynchronizedDocument::createShared();
+            shared = lotus_sync::SynchronizedDocument::createShared();
         }
         m_open_docs.insert(path, shared);
         shared->applyUpdate(std::vector<uint8_t>(bytes.begin(), bytes.end()));

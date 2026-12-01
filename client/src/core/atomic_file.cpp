@@ -765,7 +765,7 @@ SaveResult AtomicFile::writeAtomic(const QString &dest_path, const QByteArray &d
     bool exists;
     auto original = openExisting(parent, &status, &exists, &result.error_message);
     if (!result.error_message.isEmpty() || !closeChecked(original, &result.error_message)) return result;
-    const auto stage_name = QByteArray(".kb-write-") + QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+    const auto stage_name = QByteArray(".lotus-write-") + QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
     auto stage = createFile(parent.directory.value, stage_name, data, exists ? status.st_mode & 0777 : 0644, &result.error_message);
     if (stage.value < 0 || !closeChecked(stage, &result.error_message)) {
         ::unlinkat(parent.directory.value, stage_name.constData(), 0);
@@ -888,10 +888,14 @@ SaveResult AtomicFile::importFile(const QString &source_path, const QString &des
     const auto prefix = root == "/" ? root : root + '/';
     const auto recovery = absolutePath(recovery_dir);
     const auto destination_parts = QDir(root).relativeFilePath(destination).split('/');
+    const bool metadata = std::any_of(destination_parts.cbegin(), destination_parts.cend(), [](const QString &part) {
+        const auto folded = part.toCaseFolded();
+        return folded == u".lotus" || folded == u".kb" || folded == u".obsidian";
+    });
     if (allowed_root.isEmpty() || dest_path.isEmpty() || source_path.isEmpty()
         || recovery_dir.isEmpty() || !recovery.startsWith(prefix)
-        || destination_parts.contains(QStringLiteral(".kb")) || destination_parts.contains(QStringLiteral(".obsidian"))
-        || !destination.startsWith(prefix) || destination.startsWith(prefix + ".kb/")
+        || metadata
+        || !destination.startsWith(prefix) || destination.startsWith(prefix + ".lotus/")
         || destination.startsWith(prefix + ".obsidian/") || destination == recovery || destination.startsWith(recovery + '/')) {
         result.error_message = QStringLiteral("Attachment destination escapes the vault or targets metadata"); return result;
     }

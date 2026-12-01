@@ -13,6 +13,7 @@ public:
     explicit Vault(const QString &root_path);
 
     bool open(const QString &root_path);
+    bool checkLegacyMetadata(QString *error_message) const;
     void close();
 
     bool isOpen() const { return !m_root_path.isEmpty(); }

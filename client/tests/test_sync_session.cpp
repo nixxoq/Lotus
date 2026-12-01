@@ -25,7 +25,7 @@
 extern "C" uid_t geteuid(void) noexcept;
 #include <cerrno>
 
-using namespace kb_sync;
+using namespace lotus_sync;
 
 namespace {
 std::function<void()> beforeNoteOpen;
@@ -678,7 +678,7 @@ void TestSyncSession::editedPendingRenameRequiresExplicitAssociation() {
 void TestSyncSession::explicitResolutionRejectsUnsafeDestinations_data() {
     QTest::addColumn<QString>("destination");
     QTest::newRow("traversal") << QStringLiteral("../outside.md");
-    QTest::newRow("metadata") << QStringLiteral(".kb/secret.md");
+    QTest::newRow("metadata") << QStringLiteral(".lotus/secret.md");
     QTest::newRow("non-markdown") << QStringLiteral("note.txt");
     QTest::newRow("occupied") << QStringLiteral("occupied.md");
     QTest::newRow("normalized-equivalent") << QString::fromUtf8("cafe\xcc\x81.md");
@@ -898,7 +898,7 @@ void TestSyncSession::externalAssociationRequiresNativeRecovery() {
     QVERIFY(fixture.queue.stageDocumentMove(id, "before.md", "after.md"));
     const auto moved = core::AtomicFile::movePreserving(fixture.directory.filePath("before.md"),
         fixture.directory.filePath("after.md"), fixture.directory.path(),
-        fixture.directory.filePath(".kb/recovery"));
+        fixture.directory.filePath(".lotus/recovery"));
     QVERIFY2(moved.success, qPrintable(moved.error_message));
     const QByteArray edited("original history with external edits");
     QVERIFY(writeFile(fixture.directory.filePath("after.md"), edited));
@@ -973,7 +973,7 @@ void TestSyncSession::deletedPathCanBeDiscoveredAgain() {
     QCOMPARE(fixture.queue.getServerDocumentId("reused.md"), remoteDocument);
     QVERIFY(fixture.queue.document(original)->deleted);
     QVERIFY(fixture.queue.document(original)->remote_deleted);
-    QVERIFY(fixture.queue.document(original)->relative_path.startsWith(".kb/deleted/"));
+    QVERIFY(fixture.queue.document(original)->relative_path.startsWith(".lotus/deleted/"));
 }
 
 void TestSyncSession::republishingKeepsNamespaceImmutable() {
@@ -1666,20 +1666,20 @@ void TestSyncSession::qtWhitespaceBaselineDoesNotRewriteUneditedFile() {
     QCOMPARE(file.write(original), original.size());
     file.close();
     core::Vault vault(dir.path());
-    kb_sync::ChangeQueue queue;
-    QVERIFY(queue.open(dir.filePath(QStringLiteral(".kb/queue.sqlite"))));
+    lotus_sync::ChangeQueue queue;
+    QVERIFY(queue.open(dir.filePath(QStringLiteral(".lotus/queue.sqlite"))));
     QString error;
-    QVERIFY2(kb_sync::SyncSession::prepareLocalDocuments(queue, vault, QStringLiteral("offline"), {}, &error), qPrintable(error));
+    QVERIFY2(lotus_sync::SyncSession::prepareLocalDocuments(queue, vault, QStringLiteral("offline"), {}, &error), qPrintable(error));
     const auto id = queue.getLocalDocumentId(QStringLiteral("note.md"));
     const auto snapshot = queue.getDocumentSnapshot(id);
-    auto replica = kb_sync::SynchronizedDocument::create();
+    auto replica = lotus_sync::SynchronizedDocument::create();
     replica.applyUpdate({snapshot.begin(), snapshot.end()});
     QCOMPARE(QString::fromStdString(replica.getText()), QStringLiteral("one two\nthree\nfour\n"));
     indexer::Database index;
-    QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+    QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
     const auto metadata = queue.document(id);
     QVERIFY(metadata.has_value());
-    const auto result = kb_sync::materializeCheckpoint(queue, vault, index, *metadata);
+    const auto result = lotus_sync::materializeCheckpoint(queue, vault, index, *metadata);
     QVERIFY2(result.success, qPrintable(result.error));
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), original);

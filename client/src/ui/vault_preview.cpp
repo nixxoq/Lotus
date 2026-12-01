@@ -26,7 +26,7 @@ namespace ui {
 
 VaultPreviewBrowser::VaultPreviewBrowser(QWidget *parent) : QTextBrowser(parent) {
     connect(this, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
-        if (url.scheme() != u"kb-callout") return;
+        if (url.scheme() != u"lotus-callout") return;
         const auto key = url.path(QUrl::FullyDecoded).mid(1);
         const auto state = m_callouts.constFind(key);
         if (state == m_callouts.cend()) return;
@@ -296,7 +296,7 @@ void VaultPreviewBrowser::setNote(const QString &root, const QString &relative_p
 QString VaultPreviewBrowser::imageResourcePath(const QUrl &name) const {
     if (!m_vault.isOpen()) return {};
     if (name.isLocalFile()) return m_vault.relativePath(name.toLocalFile());
-    if (name.scheme() == u"kb") {
+    if (name.scheme() == u"lotus-note") {
         auto relative = QUrl::fromPercentEncoding(name.path(QUrl::FullyEncoded).toUtf8());
         if (relative.startsWith('/')) relative.remove(0, 1);
         if (relative.startsWith('/')) relative.remove(0, 1);

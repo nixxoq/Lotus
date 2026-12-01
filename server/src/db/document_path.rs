@@ -22,13 +22,12 @@ pub(crate) fn path_key(path: &str) -> Result<String, ServerError> {
         ));
     }
     let key: String = path.nfd().case_fold().nfc().collect();
-    let root = key.split('/').next().unwrap_or_default();
-    if matches!(root, ".kb" | ".obsidian") {
-        return Err(ServerError::BadRequest(
-            "Document path overlaps vault metadata".into(),
-        ));
-    }
     for part in key.split('/') {
+        if matches!(part, ".lotus" | ".kb" | ".obsidian") {
+            return Err(ServerError::BadRequest(
+                "Document path overlaps vault metadata".into(),
+            ));
+        }
         let stem = part.split('.').next().unwrap_or_default();
         if matches!(stem, "con" | "prn" | "aux" | "nul")
             || (stem.len() == 4

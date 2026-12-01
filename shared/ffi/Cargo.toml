@@ -1,14 +1,14 @@
 [package]
-name = "core_engine"
+name = "lotus_core"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.0"
-authors = ["KnowledgeBase Team"]
+authors = ["Lotus Team"]
 description = "Production C++/Rust FFI engine for Yrs CRDT integration"
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "core_engine"
+name = "lotus_core"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]

@@ -274,7 +274,7 @@ void TestRoundtrip::testVaultRejectsUnsafePaths() {
     QCOMPARE(vault.absolutePath(QStringLiteral("folder/note.md")), root.filePath(QStringLiteral("folder/note.md")));
     for (const QString &path : {QStringLiteral("../escape.md"), QStringLiteral("a/../../escape.md"),
                                QStringLiteral("/tmp/escape.md"), QStringLiteral("C:/escape.md"),
-                               QStringLiteral(".kb/sync_config.json")}) {
+                               QStringLiteral(".lotus/sync_config.json")}) {
         QVERIFY2(vault.absolutePath(path).isEmpty(), qPrintable(path));
     }
     QVERIFY(vault.relativePath(root.path() + QStringLiteral("-sibling/note.md")).isEmpty());
@@ -302,20 +302,20 @@ void TestRoundtrip::testVaultUnicodeCollisions() {
 }
 
 void TestRoundtrip::testDocumentCommitRollback() {
-    auto document = kb_sync::SynchronizedDocument::create(201);
+    auto document = lotus_sync::SynchronizedDocument::create(201);
     document.insertText("default", 0, "Текст😀");
     const auto original = document.encodeUpdate();
-    QVERIFY(!document.mutateAndCommit([](kb_sync::SynchronizedDocument &candidate) {
+    QVERIFY(!document.mutateAndCommit([](lotus_sync::SynchronizedDocument &candidate) {
         candidate.insertText("default", candidate.getTextLength(), " lost");
         return false;
     }));
     QCOMPARE(document.encodeUpdate(), original);
-    QVERIFY_EXCEPTION_THROWN(document.mutateAndCommit([](kb_sync::SynchronizedDocument &candidate) -> bool {
+    QVERIFY_EXCEPTION_THROWN(document.mutateAndCommit([](lotus_sync::SynchronizedDocument &candidate) -> bool {
         candidate.deleteText("default", 0, candidate.getTextLength());
         throw std::runtime_error("persistence failed");
     }), std::runtime_error);
     QCOMPARE(document.encodeUpdate(), original);
-    QVERIFY(document.mutateAndCommit([](kb_sync::SynchronizedDocument &candidate) {
+    QVERIFY(document.mutateAndCommit([](lotus_sync::SynchronizedDocument &candidate) {
         candidate.insertText("default", candidate.getTextLength(), " сохранён");
         return true;
     }));
@@ -324,8 +324,8 @@ void TestRoundtrip::testDocumentCommitRollback() {
 }
 
 void TestRoundtrip::testIncrementalUnicodeReplacement() {
-    auto first = kb_sync::SynchronizedDocument::create(202);
-    auto second = kb_sync::SynchronizedDocument::create(203);
+    auto first = lotus_sync::SynchronizedDocument::create(202);
+    auto second = lotus_sync::SynchronizedDocument::create(203);
     first.insertText("default", 0, "Привет😀 мир!");
     second.applyUpdate(first.encodeUpdate());
     const auto first_delta = first.replaceText("Добрый Привет😀 мир!");
@@ -339,7 +339,7 @@ void TestRoundtrip::testIncrementalUnicodeReplacement() {
     QCOMPARE(second.getText(), std::string("Добрый Привет😃 мир! Пока"));
     QVERIFY(first.replaceText(first.getText()).empty());
     const auto snapshot = first.encodeUpdate();
-    QVERIFY_EXCEPTION_THROWN(first.replaceText(std::string_view("\xFF", 1)), kb_sync::CoreEngineException);
+    QVERIFY_EXCEPTION_THROWN(first.replaceText(std::string_view("\xFF", 1)), lotus_sync::LotusCoreException);
     QCOMPARE(first.encodeUpdate(), snapshot);
 }
 

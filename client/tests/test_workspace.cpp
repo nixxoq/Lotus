@@ -63,7 +63,7 @@ class TestWorkspace : public QObject {
     static QString stored(ui::MainWindow &window, const QString &path) {
         const auto id = window.changeQueue().getLocalDocumentId(path);
         const auto bytes = window.changeQueue().getDocumentSnapshot(id);
-        auto document = kb_sync::SynchronizedDocument::create();
+        auto document = lotus_sync::SynchronizedDocument::create();
         document.applyUpdate({bytes.begin(), bytes.end()});
         return QString::fromStdString(document.getText());
     }
@@ -137,7 +137,7 @@ class TestWorkspace : public QObject {
 
 private slots:
     void imagePasteAndDropOnSelectedFilesystem() {
-        QTemporaryDir root(QDir(qEnvironmentVariable("KB_TEST_FILESYSTEM_ROOT", QDir::tempPath())).filePath("kb-images-XXXXXX")), outside;
+        QTemporaryDir root(QDir(qEnvironmentVariable("LOTUS_TEST_FILESYSTEM_ROOT", QDir::tempPath())).filePath("lotus-images-XXXXXX")), outside;
         QVERIFY(root.isValid());
         const auto note = root.filePath("Image.md");
         QVERIFY(write(note, ""));
@@ -478,7 +478,7 @@ private slots:
             const auto source = window.editor()->toPlainText();
             const auto reference = live->document()->find(QStringLiteral("1"));
             const auto href = reference.charFormat().anchorHref();
-            QVERIFY(href.startsWith(u"kb-footnote:"));
+            QVERIFY(href.startsWith(u"lotus-footnote:"));
             QVERIFY(QMetaObject::invokeMethod(live, "anchorClicked", Qt::DirectConnection, Q_ARG(QUrl, QUrl(href))));
             QCOMPARE(live->sourcePosition(), source.indexOf(u"[^1]:"));
             QCOMPARE(read(path), initial);
@@ -496,7 +496,7 @@ private slots:
             QCOMPARE(read(path), edited);
             const auto back = live->document()->find(QStringLiteral("↩"));
             const auto returnHref = back.charFormat().anchorHref();
-            QVERIFY(returnHref.startsWith(u"kb-footnote:"));
+            QVERIFY(returnHref.startsWith(u"lotus-footnote:"));
             QVERIFY(QMetaObject::invokeMethod(live, "anchorClicked", Qt::DirectConnection, Q_ARG(QUrl, QUrl(returnHref))));
             QCOMPARE(live->sourcePosition(), source.indexOf(u"[^1]"));
         }
@@ -731,9 +731,9 @@ private slots:
         const auto date = QDate::currentDate().toString("yyyy-MM-dd");
         const auto relative = QStringLiteral("Daily/%1.md").arg(date);
         const auto file = root.filePath(relative);
-        QVERIFY(QDir().mkpath(root.filePath(".kb")));
+        QVERIFY(QDir().mkpath(root.filePath(".lotus")));
         QVERIFY(write(root.filePath("template.md"), "# {{title}}\n{{date}}\n"));
-        QVERIFY(write(root.filePath(".kb/note_organization.json"), R"({"dailyTemplate":"template.md"})"));
+        QVERIFY(write(root.filePath(".lotus/note_organization.json"), R"({"dailyTemplate":"template.md"})"));
         {
             ui::MainWindow window(root.path());
             auto *daily = window.findChild<QAction *>("openDailyNoteAction");
@@ -832,7 +832,7 @@ private slots:
         QCOMPARE(column->geometry().left(), right + 1);
         QTest::mouseMove(column, column->rect().center());
         QVERIFY(column->isVisible());
-        if (const auto folder = qEnvironmentVariable("KB_TABLE_QA"); !folder.isEmpty())
+        if (const auto folder = qEnvironmentVariable("LOTUS_TABLE_QA"); !folder.isEmpty())
             QVERIFY(window.grab().save(folder + "/edge-hover.png"));
         hoverTableAt(live, {(left + right) / 2, y});
         QTRY_VERIFY(!column->isVisible());
@@ -885,7 +885,7 @@ private slots:
         QVERIFY(columnGrip && marker && sourceOutline && ghost);
         QVERIFY(!live->findChild<QToolButton *>("tableMoveGrip"));
         QVERIFY(!columnGrip->isVisible());
-        if (const auto folder = qEnvironmentVariable("KB_TABLE_QA"); !folder.isEmpty()) {
+        if (const auto folder = qEnvironmentVariable("LOTUS_TABLE_QA"); !folder.isEmpty()) {
             QVERIFY(window.grab().save(folder + "/wide.png"));
             window.resize(900, 650);
             QTest::qWait(60);
@@ -918,7 +918,7 @@ private slots:
         QCOMPARE(marker->geometry().center().x(), edge);
         QVERIFY(sourceOutline->geometry().right() < marker->geometry().left());
         QVERIFY(qAbs(ghost->geometry().center().x() - toRight.x()) <= 1);
-        if (const auto folder = qEnvironmentVariable("KB_TABLE_QA"); !folder.isEmpty())
+        if (const auto folder = qEnvironmentVariable("LOTUS_TABLE_QA"); !folder.isEmpty())
             QVERIFY(window.grab().save(folder + "/column-drag.png"));
         mouse(columnGrip, QEvent::MouseButtonRelease, toRight);
         QVERIFY(window.editor()->toPlainText().contains("| Meaning | Word |\n| ---: | :--- |"));
@@ -958,7 +958,7 @@ private slots:
         QVERIFY(sourceOutline->isVisible());
         QVERIFY(sourceOutline->geometry().width() > columnGrip->width());
         auto id = window.changeQueue().getLocalDocumentId("Move.md");
-        auto peer = kb_sync::SynchronizedDocument::create(812);
+        auto peer = lotus_sync::SynchronizedDocument::create(812);
         const auto snapshot = window.changeQueue().getDocumentSnapshot(id);
         peer.applyUpdate({snapshot.begin(), snapshot.end()});
         peer.insertText("default", 0, "Peer\n\n");
@@ -1179,7 +1179,7 @@ private slots:
             QVERIFY(QMetaObject::invokeMethod(&window, "onActionTogglePreview"));
             QVERIFY(window.close());
         }
-        const auto layout = read(root.filePath(".kb/workspace.json"));
+        const auto layout = read(root.filePath(".lotus/workspace.json"));
         QVERIFY(!layout.isEmpty());
         QVERIFY(!layout.contains("private note content"));
         ui::MainWindow restored(root.path());
@@ -1289,8 +1289,8 @@ private slots:
     void corruptLayoutAndBinaryOpenCannotAlterNotes() {
         QTemporaryDir root;
         QVERIFY(write(root.filePath("note.md"), "unchanged"));
-        QVERIFY(QDir().mkpath(root.filePath(".kb")));
-        QVERIFY(write(root.filePath(".kb/workspace.json"), "{invalid"));
+        QVERIFY(QDir().mkpath(root.filePath(".lotus")));
+        QVERIFY(write(root.filePath(".lotus/workspace.json"), "{invalid"));
         QVERIFY(write(root.filePath("file.bin"), QByteArray::fromHex("00ff")));
         ui::MainWindow window(root.path());
         QCOMPARE(tabs(window), 0);
@@ -1317,7 +1317,7 @@ private slots:
         for (auto *browser : window.findChildren<QTextBrowser *>()) rendered |= browser->toPlainText().contains("A new thought");
         QVERIFY(rendered);
         QVERIFY(saveAll(window));
-        const auto output = qEnvironmentVariable("KB_WORKSPACE_SCREENSHOTS");
+        const auto output = qEnvironmentVariable("LOTUS_WORKSPACE_SCREENSHOTS");
         if (!output.isEmpty()) {
             QVERIFY(QDir().mkpath(output));
             for (const auto &size : {QSize(1920, 1080), QSize(1280, 800), QSize(900, 650)}) {
@@ -1416,7 +1416,7 @@ private slots:
         live->setFocus();
         const auto id = window.changeQueue().getLocalDocumentId("Note.md");
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto peer = kb_sync::SynchronizedDocument::create(17001);
+        auto peer = lotus_sync::SynchronizedDocument::create(17001);
         peer.applyUpdate({baseline.begin(), baseline.end()});
         const int word = markdown.indexOf("spine");
         live->setSourceSelection(word, word + 5);
@@ -1640,7 +1640,7 @@ private slots:
         QCOMPARE(first, bom + QString::fromUtf8("# History\r\nFirst 😀\r\n").toUtf8());
         QVERIFY(editor->saveFile());
         QCOMPARE(window.changeQueue().listRevisions(id).size(), 1);
-        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, kb_sync::RevisionKind::Save);
+        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, lotus_sync::RevisionKind::Save);
 
         editor->moveCursor(QTextCursor::End);
         editor->insertPlainText("Second\n");
@@ -1648,7 +1648,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(read(path), first + "Second\r\n", 4000);
         const auto revisions = window.changeQueue().listRevisions(id);
         QCOMPARE(revisions.size(), 2);
-        QCOMPARE(revisions.front().kind, kb_sync::RevisionKind::Autosave);
+        QCOMPARE(revisions.front().kind, lotus_sync::RevisionKind::Autosave);
         QCOMPARE(window.changeQueue().revisionBody(id, revisions.back().id).value(), first);
 
         autosave->trigger();
@@ -1681,7 +1681,7 @@ private slots:
         });
         history->trigger();
         QCOMPARE(read(path), first);
-        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, kb_sync::RevisionKind::Restore);
+        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, lotus_sync::RevisionKind::Restore);
         editor->undo();
         QCOMPARE(editor->toPlainText(), second);
         QVERIFY(editor->saveFile());
@@ -1698,7 +1698,7 @@ private slots:
         auto *editor = window.editor();
         const auto id = window.changeQueue().getLocalDocumentId("History.md");
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto remote = kb_sync::SynchronizedDocument::create(55241);
+        auto remote = lotus_sync::SynchronizedDocument::create(55241);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", 0, "peer ");
         const auto update = remote.encodeUpdate();
@@ -1724,7 +1724,7 @@ private slots:
             wroteWhileTyping = read(path).endsWith('x');
         }
         QVERIFY(wroteWhileTyping);
-        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, kb_sync::RevisionKind::Autosave);
+        QCOMPARE(window.changeQueue().listRevisions(id).front().kind, lotus_sync::RevisionKind::Autosave);
     }
 
     void liveLinkCompletionInTableAndAfterRemoteEdit() {
@@ -1770,7 +1770,7 @@ private slots:
 
         const auto id = window.changeQueue().getLocalDocumentId("Table.md");
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto peer = kb_sync::SynchronizedDocument::create(17391);
+        auto peer = lotus_sync::SynchronizedDocument::create(17391);
         peer.applyUpdate({baseline.begin(), baseline.end()});
         peer.insertText("default", 0, "Peer\n\n");
         const auto update = peer.encodeUpdate();

@@ -4,7 +4,7 @@
 #include "index/database.hpp"
 #include "sync/change_queue.hpp"
 
-namespace kb_sync {
+namespace lotus_sync {
 
 struct RecoveryResult {
     bool success{false};
@@ -18,4 +18,4 @@ RecoveryResult writeDocumentFile(ChangeQueue &queue, const core::Vault &vault,
 RecoveryResult materializeCheckpoint(ChangeQueue &queue, const core::Vault &vault,
                                      indexer::Database &index, const LocalDocument &document);
 
-} // namespace kb_sync
+} // namespace lotus_sync

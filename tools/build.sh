@@ -14,4 +14,4 @@ host=$(rustc --print host-tuple)
 cargo fetch --locked --target "$host" --manifest-path shared/ffi/Cargo.toml
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "$@"
-cmake --build build --config Release --target vault_slice
+cmake --build build --config Release --target lotus

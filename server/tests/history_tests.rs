@@ -5,7 +5,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
-use kb_server::{
+use lotus_server::{
     api::{AppState, create_router},
     config::ServerConfig,
     crypto::token::{TokenClaims, create_session_token},
@@ -26,7 +26,7 @@ struct TestPath(PathBuf);
 
 impl TestPath {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("kb-revision-test-{}", Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("lotus-revision-test-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }

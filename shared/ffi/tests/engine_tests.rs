@@ -1,4 +1,4 @@
-use core_engine::*;
+use lotus_core::*;
 use std::ffi::CString;
 
 #[test]
@@ -26,50 +26,47 @@ fn invalid_utf16_offsets_return_errors_without_changing_text() {
     unsafe {
         let mut handle = std::ptr::null_mut();
         assert_eq!(
-            core_engine_document_create(125, &mut handle),
-            CoreEngineErrorCode::Ok
+            lotus_core_document_create(125, &mut handle),
+            LotusCoreErrorCode::Ok
         );
         let text = "я😀!";
         assert_eq!(
-            core_engine_document_insert_text(
+            lotus_core_document_insert_text(
                 handle,
                 std::ptr::null(),
                 0,
                 text.as_ptr().cast(),
                 text.len()
             ),
-            CoreEngineErrorCode::Ok
+            LotusCoreErrorCode::Ok
         );
         for index in [2, 5, u32::MAX] {
             assert_eq!(
-                core_engine_document_insert_text(handle, std::ptr::null(), index, c"x".as_ptr(), 1),
-                CoreEngineErrorCode::InvalidArgument
+                lotus_core_document_insert_text(handle, std::ptr::null(), index, c"x".as_ptr(), 1),
+                LotusCoreErrorCode::InvalidArgument
             );
         }
         for (index, len) in [(1, 1), (2, 1), (3, 2), (u32::MAX, 2), (4, u32::MAX)] {
             assert_eq!(
-                core_engine_document_delete_text(handle, std::ptr::null(), index, len),
-                CoreEngineErrorCode::InvalidArgument
+                lotus_core_document_delete_text(handle, std::ptr::null(), index, len),
+                LotusCoreErrorCode::InvalidArgument
             );
         }
-        let mut output = CoreEngineStringBuffer::empty();
+        let mut output = LotusCoreStringBuffer::empty();
         assert_eq!(
-            core_engine_document_get_text(handle, std::ptr::null(), &mut output),
-            CoreEngineErrorCode::Ok
+            lotus_core_document_get_text(handle, std::ptr::null(), &mut output),
+            LotusCoreErrorCode::Ok
         );
         assert_eq!(
             std::slice::from_raw_parts(output.data.cast::<u8>(), output.length),
             text.as_bytes()
         );
-        core_engine_string_buffer_free(&mut output);
+        lotus_core_string_buffer_free(&mut output);
         assert_eq!(
-            core_engine_document_delete_text(handle, std::ptr::null(), 4, 0),
-            CoreEngineErrorCode::Ok
+            lotus_core_document_delete_text(handle, std::ptr::null(), 4, 0),
+            LotusCoreErrorCode::Ok
         );
-        assert_eq!(
-            core_engine_document_destroy(handle),
-            CoreEngineErrorCode::Ok
-        );
+        assert_eq!(lotus_core_document_destroy(handle), LotusCoreErrorCode::Ok);
     }
 }
 
@@ -241,55 +238,55 @@ fn test_awareness_lifecycle() {
 
 #[test]
 fn test_ffi_abi_and_error_handling() {
-    assert_eq!(core_engine_abi_version(), 0x00010000);
+    assert_eq!(lotus_core_abi_version(), 0x00010000);
 
     unsafe {
         // Null out_handle
-        let err = core_engine_document_create(0, std::ptr::null_mut());
-        assert_eq!(err, CoreEngineErrorCode::NullPointer);
+        let err = lotus_core_document_create(0, std::ptr::null_mut());
+        assert_eq!(err, LotusCoreErrorCode::NullPointer);
 
         // Valid creation
-        let mut handle: *mut CoreEngineDocumentHandle = std::ptr::null_mut();
-        let err = core_engine_document_create(999, &mut handle);
-        assert_eq!(err, CoreEngineErrorCode::Ok);
+        let mut handle: *mut LotusCoreDocumentHandle = std::ptr::null_mut();
+        let err = lotus_core_document_create(999, &mut handle);
+        assert_eq!(err, LotusCoreErrorCode::Ok);
         assert!(!handle.is_null());
 
         let mut cid: u64 = 0;
-        let err = core_engine_document_client_id(handle, &mut cid);
-        assert_eq!(err, CoreEngineErrorCode::Ok);
+        let err = lotus_core_document_client_id(handle, &mut cid);
+        assert_eq!(err, LotusCoreErrorCode::Ok);
         assert_eq!(cid, 999);
 
         // Text insert
         let chunk = CString::new("FFI Test Content").unwrap();
         let branch = CString::new("default").unwrap();
-        let err = core_engine_document_insert_text(
+        let err = lotus_core_document_insert_text(
             handle,
             branch.as_ptr(),
             0,
             chunk.as_ptr(),
             chunk.as_bytes().len(),
         );
-        assert_eq!(err, CoreEngineErrorCode::Ok);
+        assert_eq!(err, LotusCoreErrorCode::Ok);
 
         // Text read
-        let mut str_buf = CoreEngineStringBuffer::empty();
-        let err = core_engine_document_get_text(handle, branch.as_ptr(), &mut str_buf);
-        assert_eq!(err, CoreEngineErrorCode::Ok);
+        let mut str_buf = LotusCoreStringBuffer::empty();
+        let err = lotus_core_document_get_text(handle, branch.as_ptr(), &mut str_buf);
+        assert_eq!(err, LotusCoreErrorCode::Ok);
         assert!(!str_buf.data.is_null());
         assert_eq!(str_buf.length, 16);
 
         let slice = std::slice::from_raw_parts(str_buf.data as *const u8, str_buf.length);
         assert_eq!(std::str::from_utf8(slice).unwrap(), "FFI Test Content");
 
-        core_engine_string_buffer_free(&mut str_buf);
+        lotus_core_string_buffer_free(&mut str_buf);
         assert!(str_buf.data.is_null());
 
         // Destroy
-        let err = core_engine_document_destroy(handle);
-        assert_eq!(err, CoreEngineErrorCode::Ok);
+        let err = lotus_core_document_destroy(handle);
+        assert_eq!(err, LotusCoreErrorCode::Ok);
 
         // Idempotent destroy with null
-        let err = core_engine_document_destroy(std::ptr::null_mut());
-        assert_eq!(err, CoreEngineErrorCode::Ok);
+        let err = lotus_core_document_destroy(std::ptr::null_mut());
+        assert_eq!(err, LotusCoreErrorCode::Ok);
     }
 }

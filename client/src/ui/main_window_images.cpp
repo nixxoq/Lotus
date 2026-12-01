@@ -117,7 +117,7 @@ void MainWindow::importImages(WorkspaceView *view, const QMimeData *data, int be
                 if (!vault.resolvePath(relative, &target)) break;
                 if (QFileInfo::exists(target)) continue;
                 saved = core::AtomicFile::writeAtomicPreserving(target, encoded,
-                    root + QStringLiteral("/.kb/recovery"), {}, false);
+                    root + QStringLiteral("/.lotus/recovery"), {}, false);
                 if (saved.success) break;
                 if (!QFileInfo::exists(target)) break;
             }

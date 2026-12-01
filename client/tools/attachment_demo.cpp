@@ -13,7 +13,7 @@
 
 int main(int argc, char **argv) {
     QApplication application(argc, argv);
-    application.setApplicationName(QStringLiteral("LocalFirstKB Attachment Demo"));
+    application.setApplicationName(QStringLiteral("Lotus Attachment Demo"));
     if (argc != 2 && argc != 3) return 2;
     const auto root = QDir::cleanPath(QString::fromLocal8Bit(argv[1]));
     const auto client = argc == 3 ? QString::fromLocal8Bit(argv[2]) : QString();

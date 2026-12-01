@@ -26,7 +26,7 @@ namespace ui {
 namespace {
 
 QString settingsPath(const core::Vault &vault) {
-    return vault.rootPath() + QStringLiteral("/.kb/note_organization.json");
+    return vault.rootPath() + QStringLiteral("/.lotus/note_organization.json");
 }
 
 bool readSettings(const core::Vault &vault, QJsonObject &result, QString &error) {
@@ -253,7 +253,7 @@ void MainWindow::openDailyNote() {
             return;
         }
         const auto result = core::AtomicFile::writeAtomicPreserving(path, text.toUtf8(),
-            m_vault.rootPath() + QStringLiteral("/.kb/recovery"), {}, false);
+            m_vault.rootPath() + QStringLiteral("/.lotus/recovery"), {}, false);
         if (!result.success && (!m_vault.fileExists(relative, &exists, &error) || !exists)) {
             onSyncFailed(result.error_message);
             return;

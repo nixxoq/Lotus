@@ -1,5 +1,5 @@
 use crate::document::CoreDocument;
-use crate::error::CoreEngineError;
+use crate::error::LotusCoreError;
 use std::sync::Mutex;
 use yrs::block::ClientID;
 use yrs::sync::awareness::{Awareness, AwarenessUpdate};
@@ -23,9 +23,9 @@ impl CoreAwareness {
     /// If non-null, `ptr` must point to an active, aligned `CoreAwareness`.
     pub unsafe fn validate<'a>(
         ptr: *const CoreAwareness,
-    ) -> Result<&'a CoreAwareness, CoreEngineError> {
+    ) -> Result<&'a CoreAwareness, LotusCoreError> {
         if ptr.is_null() {
-            return Err(CoreEngineError::NullPointer("awareness handle"));
+            return Err(LotusCoreError::NullPointer("awareness handle"));
         }
         Ok(unsafe { &*ptr })
     }
@@ -34,9 +34,9 @@ impl CoreAwareness {
     /// If non-null, `ptr` must point to an active, aligned `CoreAwareness`.
     pub unsafe fn validate_mut<'a>(
         ptr: *mut CoreAwareness,
-    ) -> Result<&'a CoreAwareness, CoreEngineError> {
+    ) -> Result<&'a CoreAwareness, LotusCoreError> {
         if ptr.is_null() {
-            return Err(CoreEngineError::NullPointer("awareness handle"));
+            return Err(LotusCoreError::NullPointer("awareness handle"));
         }
         Ok(unsafe { &*ptr })
     }
@@ -50,7 +50,7 @@ impl CoreAwareness {
         inner.client_id().get()
     }
 
-    pub fn set_local_state(&self, json_str: &str) -> Result<(), CoreEngineError> {
+    pub fn set_local_state(&self, json_str: &str) -> Result<(), LotusCoreError> {
         let mut inner = self.lock();
         inner.set_local_state_raw(json_str);
         Ok(())
@@ -72,26 +72,26 @@ impl CoreAwareness {
         None
     }
 
-    pub fn encode_update(&self) -> Result<Vec<u8>, CoreEngineError> {
+    pub fn encode_update(&self) -> Result<Vec<u8>, LotusCoreError> {
         let inner = self.lock();
         let update = inner.update().map_err(|e| {
-            CoreEngineError::DecodeFailed(format!("Failed to generate awareness update: {e}"))
+            LotusCoreError::DecodeFailed(format!("Failed to generate awareness update: {e}"))
         })?;
         Ok(update.encode_v1())
     }
 
-    pub fn apply_update(&self, update_bytes: &[u8]) -> Result<(), CoreEngineError> {
+    pub fn apply_update(&self, update_bytes: &[u8]) -> Result<(), LotusCoreError> {
         if update_bytes.is_empty() {
-            return Err(CoreEngineError::DecodeFailed(
+            return Err(LotusCoreError::DecodeFailed(
                 "Awareness update buffer is empty".to_string(),
             ));
         }
         let update = AwarenessUpdate::decode_v1(update_bytes).map_err(|e| {
-            CoreEngineError::DecodeFailed(format!("Failed to decode awareness update: {e}"))
+            LotusCoreError::DecodeFailed(format!("Failed to decode awareness update: {e}"))
         })?;
         let mut inner = self.lock();
         inner.apply_update(update).map_err(|e| {
-            CoreEngineError::ApplyFailed(format!("Failed to apply awareness update: {e}"))
+            LotusCoreError::ApplyFailed(format!("Failed to apply awareness update: {e}"))
         })?;
         Ok(())
     }

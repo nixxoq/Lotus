@@ -1,5 +1,5 @@
-#ifndef KB_PLUGIN_API_H
-#define KB_PLUGIN_API_H
+#ifndef LOTUS_PLUGIN_API_H
+#define LOTUS_PLUGIN_API_H
 
 #include <stdint.h>
 #include <stddef.h>
@@ -8,21 +8,21 @@
 extern "C" {
 #endif
 
-#define KB_PLUGIN_API_VERSION_MAJOR 1
-#define KB_PLUGIN_API_VERSION_MINOR 0
+#define LOTUS_PLUGIN_API_VERSION_MAJOR 1
+#define LOTUS_PLUGIN_API_VERSION_MINOR 0
 
 /* Status Return Codes */
-#define KB_OK 0
-#define KB_ERR_GENERIC 1
-#define KB_ERR_VERSION_MISMATCH 2
-#define KB_ERR_INVALID_ARGUMENT 3
-#define KB_ERR_ALREADY_INITIALIZED 4
+#define LOTUS_OK 0
+#define LOTUS_ERR_GENERIC 1
+#define LOTUS_ERR_VERSION_MISMATCH 2
+#define LOTUS_ERR_INVALID_ARGUMENT 3
+#define LOTUS_ERR_ALREADY_INITIALIZED 4
 
 /* Log Levels */
-#define KB_LOG_DEBUG 0
-#define KB_LOG_INFO 1
-#define KB_LOG_WARN 2
-#define KB_LOG_ERROR 3
+#define LOTUS_LOG_DEBUG 0
+#define LOTUS_LOG_INFO 1
+#define LOTUS_LOG_WARN 2
+#define LOTUS_LOG_ERROR 3
 
 /* Plugin Metadata Structure */
 typedef struct {
@@ -33,10 +33,10 @@ typedef struct {
     const char *version;     /* Semantic version (e.g. "1.0.0") */
     const char *author;      /* Author name/handle */
     const char *description; /* Short summary of functionality */
-} kb_plugin_info_t;
+} lotus_plugin_info_t;
 
 /* Command Callback Prototype */
-typedef void (*kb_command_callback_t)(void *user_data);
+typedef void (*lotus_command_callback_t)(void *user_data);
 
 /* Host Context and Function Pointers Table */
 typedef struct {
@@ -52,29 +52,29 @@ typedef struct {
     int (*register_command)(void *host_ctx,
                             const char *command_id,
                             const char *title,
-                            kb_command_callback_t callback,
+                            lotus_command_callback_t callback,
                             void *user_data);
 
     /* Logging */
     void (*log_message)(void *host_ctx, int level, const char *message);
 
-} kb_host_api_t;
+} lotus_host_api_t;
 
 /*
  * Required Entry Points:
  * Every dynamic plugin library (.so, .dylib, .dll) must export these symbols.
  */
 #if defined(_WIN32) || defined(__CYGWIN__)
-  #define KB_PLUGIN_EXPORT __declspec(dllexport)
+  #define LOTUS_PLUGIN_EXPORT __declspec(dllexport)
 #else
-  #define KB_PLUGIN_EXPORT __attribute__((visibility("default")))
+  #define LOTUS_PLUGIN_EXPORT __attribute__((visibility("default")))
 #endif
 
-KB_PLUGIN_EXPORT int kb_plugin_init(const kb_host_api_t *host, void *host_ctx, kb_plugin_info_t *out_info);
-KB_PLUGIN_EXPORT void kb_plugin_shutdown(void);
+LOTUS_PLUGIN_EXPORT int lotus_plugin_init(const lotus_host_api_t *host, void *host_ctx, lotus_plugin_info_t *out_info);
+LOTUS_PLUGIN_EXPORT void lotus_plugin_shutdown(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* KB_PLUGIN_API_H */
+#endif /* LOTUS_PLUGIN_API_H */

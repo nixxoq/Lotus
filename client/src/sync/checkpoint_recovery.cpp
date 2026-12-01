@@ -9,7 +9,7 @@
 #include <QDir>
 #include <QFile>
 
-namespace kb_sync {
+namespace lotus_sync {
 namespace {
 
 QByteArray hash(const QByteArray &bytes) {
@@ -20,7 +20,7 @@ QByteArray hash(const QByteArray &bytes) {
 
 RecoveryResult recoverPendingFileWrites(const core::Vault &vault) {
     const auto result = core::AtomicFile::recoverPendingWrites(
-        vault.rootPath(), QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")));
+        vault.rootPath(), QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")));
     return {result.success, result.error_message, result.preserved_path};
 }
 
@@ -42,7 +42,7 @@ RecoveryResult writeDocumentFile(ChangeQueue &queue, const core::Vault &vault,
     const auto baseline = queue.getDocumentFileHash(document.local_id);
     if (!queue.lastError().isEmpty()) return {false, queue.lastError(), {}};
     const auto saved = core::AtomicFile::writeAtomicPreserving(path, replacement,
-        QDir(vault.rootPath()).filePath(QStringLiteral(".kb/recovery")), baseline);
+        QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery")), baseline);
     return {saved.success, saved.error_message,
             saved.preserved_path.isEmpty() ? recovered.preserved_path : saved.preserved_path};
 }
@@ -89,4 +89,4 @@ RecoveryResult materializeCheckpoint(ChangeQueue &queue, const core::Vault &vaul
     }
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

@@ -39,11 +39,11 @@ int main(int argc, char *argv[]) {
     ui::registerGeoGebraUrlScheme();
 
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("LocalFirstKB"));
+    app.setApplicationName(QStringLiteral("Lotus"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Local-First Knowledge Base Native Desktop Client"));
+    parser.setApplicationDescription(QStringLiteral("Lotus Native Desktop Client"));
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addOption(QCommandLineOption(QStringLiteral("join-url"), QStringLiteral("Open a Live Share invite."),

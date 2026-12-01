@@ -11,7 +11,7 @@
 #include <QSqlQuery>
 #include <QUuid>
 
-namespace kb_sync {
+namespace lotus_sync {
 namespace {
 
 QString sha256(const QByteArray &bytes) {
@@ -296,4 +296,4 @@ bool recoverRevisionIntents(ChangeQueue &queue, const core::Vault &vault, QStrin
     return recoverRevisionIntent(queue, vault, {}, error);
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

@@ -14,7 +14,7 @@
 
 #include <limits>
 
-using namespace kb_sync;
+using namespace lotus_sync;
 
 namespace {
 const QString documentId = QStringLiteral("2a2f4143-a450-47d4-81ea-85052cf01d21");
@@ -222,6 +222,9 @@ private slots:
         add("wrong-path", "path", "assets/other.bin");
         add("traversal", "path", "../escape");
         add("metadata-path", "path", ".KB/secret");
+        add("lotus-metadata-path", "path", ".LOTUS/secret");
+        add("nested-legacy-metadata", "path", "nested/.kb/secret");
+        add("nested-lotus-metadata", "path", "nested/.lotus/secret");
         add("reserved-path", "path", "assets/CON.bin");
         add("wrong-size", "total_size", 8);
         add("oversize", "total_size", 256 * 1024 * 1024 + 1);

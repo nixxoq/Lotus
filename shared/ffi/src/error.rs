@@ -6,7 +6,7 @@ use thiserror::Error;
 /// ABI-stable numeric status codes returned across the C FFI boundary.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoreEngineErrorCode {
+pub enum LotusCoreErrorCode {
     Ok = 0,
     NullPointer = 1,
     InvalidHandle = 2,
@@ -20,7 +20,7 @@ pub enum CoreEngineErrorCode {
 }
 
 #[derive(Error, Debug)]
-pub enum CoreEngineError {
+pub enum LotusCoreError {
     #[error("Null pointer argument: {0}")]
     NullPointer(&'static str),
 
@@ -43,16 +43,16 @@ pub enum CoreEngineError {
     Panic(String),
 }
 
-impl CoreEngineError {
-    pub const fn error_code(&self) -> CoreEngineErrorCode {
+impl LotusCoreError {
+    pub const fn error_code(&self) -> LotusCoreErrorCode {
         match self {
-            Self::NullPointer(_) => CoreEngineErrorCode::NullPointer,
-            Self::InvalidHandle(_) => CoreEngineErrorCode::InvalidHandle,
-            Self::InvalidUtf8(_) => CoreEngineErrorCode::InvalidUtf8,
-            Self::DecodeFailed(_) => CoreEngineErrorCode::DecodeFailed,
-            Self::ApplyFailed(_) => CoreEngineErrorCode::ApplyFailed,
-            Self::InvalidArgument(_) => CoreEngineErrorCode::InvalidArgument,
-            Self::Panic(_) => CoreEngineErrorCode::Panic,
+            Self::NullPointer(_) => LotusCoreErrorCode::NullPointer,
+            Self::InvalidHandle(_) => LotusCoreErrorCode::InvalidHandle,
+            Self::InvalidUtf8(_) => LotusCoreErrorCode::InvalidUtf8,
+            Self::DecodeFailed(_) => LotusCoreErrorCode::DecodeFailed,
+            Self::ApplyFailed(_) => LotusCoreErrorCode::ApplyFailed,
+            Self::InvalidArgument(_) => LotusCoreErrorCode::InvalidArgument,
+            Self::Panic(_) => LotusCoreErrorCode::Panic,
         }
     }
 }
@@ -78,9 +78,9 @@ pub fn get_last_error() -> String {
 }
 
 /// Executes an FFI closure, intercepting panics and translating errors to ABI codes.
-pub fn catch_ffi<F, T>(f: F) -> Result<T, CoreEngineErrorCode>
+pub fn catch_ffi<F, T>(f: F) -> Result<T, LotusCoreErrorCode>
 where
-    F: FnOnce() -> Result<T, CoreEngineError>,
+    F: FnOnce() -> Result<T, LotusCoreError>,
 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(Ok(val)) => {
@@ -100,23 +100,23 @@ where
                 "Unknown panic payload".to_string()
             };
             set_last_error(format!("Rust panic caught at FFI boundary: {msg}"));
-            Err(CoreEngineErrorCode::Panic)
+            Err(LotusCoreErrorCode::Panic)
         }
     }
 }
 
-pub const fn error_code_to_str(code: CoreEngineErrorCode) -> &'static str {
+pub const fn error_code_to_str(code: LotusCoreErrorCode) -> &'static str {
     match code {
-        CoreEngineErrorCode::Ok => "Success",
-        CoreEngineErrorCode::NullPointer => "Null pointer argument",
-        CoreEngineErrorCode::InvalidHandle => "Invalid or corrupted handle",
-        CoreEngineErrorCode::InvalidUtf8 => "Invalid UTF-8 string encoding",
-        CoreEngineErrorCode::DecodeFailed => "Binary decode failed",
-        CoreEngineErrorCode::ApplyFailed => "CRDT update application failed",
-        CoreEngineErrorCode::Panic => "Rust panic intercepted",
-        CoreEngineErrorCode::BufferTooSmall => "Destination buffer too small",
-        CoreEngineErrorCode::InvalidArgument => "Invalid argument",
-        CoreEngineErrorCode::Unknown => "Unknown error",
+        LotusCoreErrorCode::Ok => "Success",
+        LotusCoreErrorCode::NullPointer => "Null pointer argument",
+        LotusCoreErrorCode::InvalidHandle => "Invalid or corrupted handle",
+        LotusCoreErrorCode::InvalidUtf8 => "Invalid UTF-8 string encoding",
+        LotusCoreErrorCode::DecodeFailed => "Binary decode failed",
+        LotusCoreErrorCode::ApplyFailed => "CRDT update application failed",
+        LotusCoreErrorCode::Panic => "Rust panic intercepted",
+        LotusCoreErrorCode::BufferTooSmall => "Destination buffer too small",
+        LotusCoreErrorCode::InvalidArgument => "Invalid argument",
+        LotusCoreErrorCode::Unknown => "Unknown error",
     }
 }
 

@@ -25,7 +25,7 @@ import zipfile
 import zlib
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-SERVER = REPOSITORY / "server/target/release/kb_server"
+SERVER = REPOSITORY / "server/target/release/lotus-server"
 CLIENT = REPOSITORY / "build/client/attachment_demo"
 
 
@@ -86,10 +86,10 @@ def start_server(root):
         return
     config = settings(root)
     environment = os.environ.copy()
-    environment.update(KB_BIND_ADDRESS=f"127.0.0.1:{config['backend_port']}",
-                       KB_DATABASE_PATH=str(root / "private/server.sqlite"),
-                       KB_STORAGE_PATH=str(root / "private/server-storage"),
-                       KB_JWT_SECRET=config["secret"], KB_PBKDF2_ITERATIONS="1000")
+    environment.update(LOTUS_BIND_ADDRESS=f"127.0.0.1:{config['backend_port']}",
+                       LOTUS_DATABASE_PATH=str(root / "private/server.sqlite"),
+                       LOTUS_STORAGE_PATH=str(root / "private/server-storage"),
+                       LOTUS_JWT_SECRET=config["secret"], LOTUS_PBKDF2_ITERATIONS="1000")
     process = spawn(root, "server", [str(SERVER)], environment)
     for _ in range(100):
         if process.poll() is not None:
@@ -173,7 +173,7 @@ def png(width, height):
 
 
 def pdf():
-    stream = b"BT /F1 18 Tf 50 760 Td (LocalFirstKB attachment sync test) Tj ET"
+    stream = b"BT /F1 18 Tf 50 760 Td (Lotus attachment sync test) Tj ET"
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
@@ -295,7 +295,7 @@ Cancel Transfer отменяет передачу, сохраняя локаль
         request(f"/api/v1/vaults/{vault['id']}/members", {"user_id": peer["user_id"], "role": "editor"}, auth["token"])
         private_json(root / "private/session-b.json", {"endpoint": endpoint, "token": peer["token"], "vault_id": vault["id"]})
         (root / "README.md").write_text(
-            """# LocalFirstKB Live Share demo
+            """# Lotus Live Share demo
 
 CLIENT-A (demo_alice) and CLIENT-B (demo_bob) connect directly to one local server.
 Open **Workspace demo / Projects / Launch checklist** in both windows.
@@ -305,7 +305,7 @@ Save before stopping the demo. Keep private/ outside both vaults.
 """, encoding="utf-8")
         return
     command = f"python3 {Path(__file__).resolve()}"
-    (root / "README.md").write_text(f"""# LocalFirstKB attachment demo
+    (root / "README.md").write_text(f"""# Lotus attachment demo
 
 Два окна используют настоящий Qt MainWindow/SyncWorker и локальный Rust-сервер. В CLIENT-A подготовлены PNG, PDF, CSV, ZIP, пустой binary и binary 24 MiB с коротким финальным чанком. CLIENT-B начинает пустым.
 
@@ -385,7 +385,7 @@ def main():
     if args.action == "create":
         if not SERVER.exists() or not CLIENT.exists():
             raise RuntimeError("Build first: cmake --build build --target attachment_demo test_real_sync -j 2")
-        root = Path(args.root) if args.root else Path(tempfile.mkdtemp(prefix="localfirstkb-attachments-"))
+        root = Path(args.root) if args.root else Path(tempfile.mkdtemp(prefix="lotus-attachments-"))
         if not args.root:
             root.rmdir()
         prepare(root)

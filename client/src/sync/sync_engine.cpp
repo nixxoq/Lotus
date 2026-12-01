@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace kb_sync {
+namespace lotus_sync {
 
 SyncEngine::SyncEngine(ChangeQueue &queue, std::shared_ptr<ISyncTransport> transport)
     : m_queue(queue), m_transport(std::move(transport)) {}
@@ -249,4 +249,4 @@ int64_t SyncEngine::lastSyncedServerClock(const QString &document_id) const {
     return m_queue.getDocumentCursor(document_id);
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync

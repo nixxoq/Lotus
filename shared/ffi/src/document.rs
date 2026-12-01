@@ -1,4 +1,4 @@
-use crate::error::CoreEngineError;
+use crate::error::LotusCoreError;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use yrs::block::ClientID;
@@ -15,9 +15,9 @@ const MAX_ANCHOR_BYTES: usize = 1024;
 
 /// Managed container representing a single local or remote Yrs CRDT document replica.
 ///
-/// Heap-allocated as `Box<CoreDocument>` by `core_engine_document_create`.
+/// Heap-allocated as `Box<CoreDocument>` by `lotus_core_document_create`.
 /// The document lock serializes Yrs operations, including history callbacks.
-/// All handle destruction must happen via `core_engine_document_destroy`.
+/// All handle destruction must happen via `lotus_core_document_destroy`.
 pub struct CoreDocument {
     // Drop observers before releasing the document. History access always takes the document lock first.
     history: Mutex<HashMap<String, UndoManager<()>>>,
@@ -44,9 +44,9 @@ impl CoreDocument {
     /// If non-null, `ptr` must point to an active, aligned `CoreDocument`.
     pub unsafe fn validate<'a>(
         ptr: *const CoreDocument,
-    ) -> Result<&'a CoreDocument, CoreEngineError> {
+    ) -> Result<&'a CoreDocument, LotusCoreError> {
         if ptr.is_null() {
-            return Err(CoreEngineError::NullPointer("document handle"));
+            return Err(LotusCoreError::NullPointer("document handle"));
         }
         Ok(unsafe { &*ptr })
     }
@@ -55,9 +55,9 @@ impl CoreDocument {
     /// If non-null, `ptr` must point to an active, aligned `CoreDocument`.
     pub unsafe fn validate_mut<'a>(
         ptr: *mut CoreDocument,
-    ) -> Result<&'a CoreDocument, CoreEngineError> {
+    ) -> Result<&'a CoreDocument, LotusCoreError> {
         if ptr.is_null() {
-            return Err(CoreEngineError::NullPointer("document handle"));
+            return Err(LotusCoreError::NullPointer("document handle"));
         }
         Ok(unsafe { &*ptr })
     }
@@ -76,12 +76,7 @@ impl CoreDocument {
         doc.clone()
     }
 
-    pub fn insert_text(
-        &self,
-        branch: &str,
-        index: u32,
-        chunk: &str,
-    ) -> Result<(), CoreEngineError> {
+    pub fn insert_text(&self, branch: &str, index: u32, chunk: &str) -> Result<(), LotusCoreError> {
         let doc = self.lock();
         let text = doc.get_or_insert_text(branch);
         let mut txn = doc.transact_mut();
@@ -90,13 +85,13 @@ impl CoreDocument {
         Ok(())
     }
 
-    pub fn delete_text(&self, branch: &str, index: u32, len: u32) -> Result<(), CoreEngineError> {
+    pub fn delete_text(&self, branch: &str, index: u32, len: u32) -> Result<(), LotusCoreError> {
         let doc = self.lock();
         let text = doc.get_or_insert_text(branch);
         let mut txn = doc.transact_mut();
-        let end = index.checked_add(len).ok_or_else(|| {
-            CoreEngineError::InvalidArgument("UTF-16 range overflows".to_string())
-        })?;
+        let end = index
+            .checked_add(len)
+            .ok_or_else(|| LotusCoreError::InvalidArgument("UTF-16 range overflows".to_string()))?;
         let content = text.get_string(&txn);
         validate_utf16_offset(&content, index)?;
         validate_utf16_offset(&content, end)?;
@@ -110,7 +105,7 @@ impl CoreDocument {
         index: u32,
         removed: u32,
         inserted: &str,
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), LotusCoreError> {
         self.apply_local_edits(branch, &[(index, removed, inserted)])
     }
 
@@ -118,7 +113,7 @@ impl CoreDocument {
         &self,
         branch: &str,
         edits: &[(u32, u32, &str)],
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), LotusCoreError> {
         let doc = self.lock();
         let text = doc.get_or_insert_text(branch);
         let checked = {
@@ -127,16 +122,16 @@ impl CoreDocument {
             let mut chars = content.chars();
             let mut utf16 = 0;
             let mut byte = 0;
-            let mut byte_at = |offset: u32| -> Result<usize, CoreEngineError> {
+            let mut byte_at = |offset: u32| -> Result<usize, LotusCoreError> {
                 while utf16 < offset {
                     let ch = chars.next().ok_or_else(|| {
-                        CoreEngineError::InvalidArgument("Edit exceeds document length".into())
+                        LotusCoreError::InvalidArgument("Edit exceeds document length".into())
                     })?;
                     utf16 += ch.len_utf16() as u32;
                     byte += ch.len_utf8();
                 }
                 if utf16 != offset {
-                    return Err(CoreEngineError::InvalidArgument(
+                    return Err(LotusCoreError::InvalidArgument(
                         "Overlapping edits or invalid UTF-16 boundary".into(),
                     ));
                 }
@@ -145,7 +140,7 @@ impl CoreDocument {
             let mut checked = Vec::with_capacity(edits.len());
             for &(index, removed, inserted) in edits {
                 let end = index.checked_add(removed).ok_or_else(|| {
-                    CoreEngineError::InvalidArgument("UTF-16 range overflows".into())
+                    LotusCoreError::InvalidArgument("UTF-16 range overflows".into())
                 })?;
                 let begin_byte = byte_at(index)?;
                 let end_byte = byte_at(end)?;
@@ -195,7 +190,7 @@ impl CoreDocument {
         branch: &str,
         index: u32,
         before: bool,
-    ) -> Result<Vec<u8>, CoreEngineError> {
+    ) -> Result<Vec<u8>, LotusCoreError> {
         let doc = self.lock();
         let text = doc.get_or_insert_text(branch);
         let txn = doc.transact();
@@ -205,12 +200,12 @@ impl CoreDocument {
             StickyIndex::new(IndexScope::Root(branch.into()), assoc)
         } else {
             text.sticky_index(&txn, index, assoc).ok_or_else(|| {
-                CoreEngineError::InvalidArgument("Cannot anchor the UTF-16 offset".to_string())
+                LotusCoreError::InvalidArgument("Cannot anchor the UTF-16 offset".to_string())
             })?
         };
         let encoded = anchor.encode_v1();
         if encoded.len() > MAX_ANCHOR_BYTES {
-            return Err(CoreEngineError::InvalidArgument(
+            return Err(LotusCoreError::InvalidArgument(
                 "Text anchor exceeds size limit".to_string(),
             ));
         }
@@ -221,18 +216,18 @@ impl CoreDocument {
         &self,
         branch: &str,
         encoded: &[u8],
-    ) -> Result<Option<u32>, CoreEngineError> {
+    ) -> Result<Option<u32>, LotusCoreError> {
         if encoded.is_empty() || encoded.len() > MAX_ANCHOR_BYTES {
-            return Err(CoreEngineError::InvalidArgument(
+            return Err(LotusCoreError::InvalidArgument(
                 "Invalid text anchor size".to_string(),
             ));
         }
         let mut decoder = DecoderV1::from(encoded);
         let anchor = StickyIndex::decode(&mut decoder).map_err(|error| {
-            CoreEngineError::DecodeFailed(format!("Invalid text anchor: {error}"))
+            LotusCoreError::DecodeFailed(format!("Invalid text anchor: {error}"))
         })?;
         if !decoder.read_to_end().is_ok_and(|rest| rest.is_empty()) {
-            return Err(CoreEngineError::DecodeFailed(
+            return Err(LotusCoreError::DecodeFailed(
                 "Trailing bytes in text anchor".to_string(),
             ));
         }
@@ -278,47 +273,47 @@ impl CoreDocument {
     pub fn encode_update_v1(
         &self,
         state_vector_bytes: Option<&[u8]>,
-    ) -> Result<Vec<u8>, CoreEngineError> {
+    ) -> Result<Vec<u8>, LotusCoreError> {
         let doc = self.lock();
         let txn = doc.transact();
         let sv = match state_vector_bytes {
             Some(bytes) if !bytes.is_empty() => StateVector::decode_v1(bytes)
-                .map_err(|e| CoreEngineError::DecodeFailed(format!("Invalid state vector: {e}")))?,
+                .map_err(|e| LotusCoreError::DecodeFailed(format!("Invalid state vector: {e}")))?,
             _ => StateVector::default(),
         };
         Ok(txn.encode_state_as_update_v1(&sv))
     }
 
-    pub fn apply_update_v1(&self, update_bytes: &[u8]) -> Result<(), CoreEngineError> {
+    pub fn apply_update_v1(&self, update_bytes: &[u8]) -> Result<(), LotusCoreError> {
         if update_bytes.is_empty() {
-            return Err(CoreEngineError::DecodeFailed(
+            return Err(LotusCoreError::DecodeFailed(
                 "Update buffer is empty".to_string(),
             ));
         }
         let update = Update::decode_v1(update_bytes)
-            .map_err(|e| CoreEngineError::DecodeFailed(format!("Failed to decode update: {e}")))?;
+            .map_err(|e| LotusCoreError::DecodeFailed(format!("Failed to decode update: {e}")))?;
         let doc = self.lock();
         let mut txn = doc.transact_mut();
         txn.apply_update(update)
-            .map_err(|e| CoreEngineError::ApplyFailed(format!("Failed to apply update: {e}")))?;
+            .map_err(|e| LotusCoreError::ApplyFailed(format!("Failed to apply update: {e}")))?;
         Ok(())
     }
 
-    pub fn validate_snapshot(bytes: &[u8]) -> Result<(), CoreEngineError> {
+    pub fn validate_snapshot(bytes: &[u8]) -> Result<(), LotusCoreError> {
         let mut decoder = DecoderV1::from(bytes);
         let update = Update::decode(&mut decoder)
-            .map_err(|e| CoreEngineError::DecodeFailed(format!("Invalid snapshot: {e}")))?;
+            .map_err(|e| LotusCoreError::DecodeFailed(format!("Invalid snapshot: {e}")))?;
         if !decoder.read_to_end().is_ok_and(|tail| tail.is_empty()) {
-            return Err(CoreEngineError::DecodeFailed(
+            return Err(LotusCoreError::DecodeFailed(
                 "Trailing snapshot bytes".into(),
             ));
         }
         let doc = Doc::new();
         let mut txn = doc.transact_mut();
         txn.apply_update(update)
-            .map_err(|e| CoreEngineError::ApplyFailed(format!("Invalid snapshot: {e}")))?;
+            .map_err(|e| LotusCoreError::ApplyFailed(format!("Invalid snapshot: {e}")))?;
         if txn.store().pending_update().is_some() || txn.store().pending_ds().is_some() {
-            return Err(CoreEngineError::ApplyFailed(
+            return Err(LotusCoreError::ApplyFailed(
                 "Snapshot has unresolved Yrs dependencies".into(),
             ));
         }
@@ -326,7 +321,7 @@ impl CoreDocument {
     }
 }
 
-fn validate_utf16_offset(text: &str, offset: u32) -> Result<usize, CoreEngineError> {
+fn validate_utf16_offset(text: &str, offset: u32) -> Result<usize, LotusCoreError> {
     let mut position = 0usize;
     let offset = offset as usize;
     for (byte, character) in text.char_indices() {
@@ -341,7 +336,7 @@ fn validate_utf16_offset(text: &str, offset: u32) -> Result<usize, CoreEngineErr
     if position == offset {
         return Ok(text.len());
     }
-    Err(CoreEngineError::InvalidArgument(format!(
+    Err(LotusCoreError::InvalidArgument(format!(
         "Offset {offset} is outside the text or splits a UTF-16 surrogate pair"
     )))
 }

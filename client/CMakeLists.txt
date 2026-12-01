@@ -8,26 +8,26 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-set(CORE_ENGINE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/target/release/libcore_engine.a")
+set(LOTUS_CORE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/target/release/liblotus_core.a")
 
-file(GLOB_RECURSE CORE_ENGINE_RUST_SOURCES
+file(GLOB_RECURSE LOTUS_CORE_RUST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/src/*.rs"
     "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/include/*.h"
 )
-set(CORE_ENGINE_DEPS
-    ${CORE_ENGINE_RUST_SOURCES}
+set(LOTUS_CORE_DEPS
+    ${LOTUS_CORE_RUST_SOURCES}
     "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/Cargo.toml"
     "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/Cargo.lock"
 )
 
 add_custom_command(
-    OUTPUT ${CORE_ENGINE_LIB}
-    COMMAND cargo build --release --offline
+    OUTPUT ${LOTUS_CORE_LIB}
+    COMMAND cargo build --locked --release --offline
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi
-    DEPENDS ${CORE_ENGINE_DEPS}
-    COMMENT "Compiling Rust core_engine static library"
+    DEPENDS ${LOTUS_CORE_DEPS}
+    COMMENT "Compiling Rust lotus_core static library"
 )
-add_custom_target(cargo_core_engine DEPENDS ${CORE_ENGINE_LIB})
+add_custom_target(cargo_lotus_core DEPENDS ${LOTUS_CORE_LIB})
 
 add_library(client_core STATIC
     include/core/byte_preservation.hpp
@@ -64,10 +64,10 @@ add_library(client_core STATIC
     src/ui/editor_context_menu.cpp
     include/core/obsidian_migration.hpp
     src/core/obsidian_migration.cpp
-    include/plugin/kb_plugin_api.h
+    include/plugin/lotus_plugin_api.h
     include/plugin/plugin_manager.hpp
     src/plugin/plugin_manager.cpp
-    include/sync/core_engine.h
+    include/sync/lotus_core.h
     include/sync/document_handle.hpp
     include/sync/change_queue.hpp
     src/sync/change_queue.cpp
@@ -120,7 +120,7 @@ add_library(client_core STATIC
     src/ui/peer_overlay.cpp
 )
 
-add_dependencies(client_core cargo_core_engine)
+add_dependencies(client_core cargo_lotus_core)
 
 target_include_directories(client_core PUBLIC
     include
@@ -136,7 +136,7 @@ target_link_libraries(client_core PUBLIC
     Qt6::WebSockets
     Qt6::WebEngineCore
     Qt6::WebEngineWidgets
-    ${CORE_ENGINE_LIB}
+    ${LOTUS_CORE_LIB}
     ${CMAKE_DL_LIBS}
     Threads::Threads
     PkgConfig::YAML
@@ -144,15 +144,15 @@ target_link_libraries(client_core PUBLIC
     m
 )
 
-add_executable(vault_slice
+add_executable(lotus
     src/main.cpp
 )
 
-target_include_directories(vault_slice PRIVATE
+target_include_directories(lotus PRIVATE
     include
 )
 
-target_link_libraries(vault_slice PRIVATE
+target_link_libraries(lotus PRIVATE
     client_core
     Qt6::Core
     Qt6::Gui
@@ -168,7 +168,7 @@ target_link_libraries(attachment_demo PRIVATE client_core)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(GNUInstallDirs)
-    install(TARGETS vault_slice RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-    install(FILES packaging/localfirstkb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-    set_target_properties(vault_slice PROPERTIES INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    install(TARGETS lotus RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES packaging/lotus.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    set_target_properties(lotus PROPERTIES INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 endif()

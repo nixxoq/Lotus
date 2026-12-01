@@ -1,9 +1,9 @@
 [package]
-name = "kb_server"
+name = "lotus-server"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.0"
-authors = ["KnowledgeBase Team"]
+authors = ["Lotus Team"]
 description = "Self-hostable backend service for synchronization and collaboration"
 license = "MIT OR Apache-2.0"
 

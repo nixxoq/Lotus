@@ -16,7 +16,7 @@
 #include <thread>
 #include <vector>
 
-using namespace kb_sync;
+using namespace lotus_sync;
 
 class TestSync : public QObject {
     Q_OBJECT
@@ -222,9 +222,9 @@ void TestSync::test_positioned_edit_is_atomic() {
     document.insertText("default", 0, "я😀я");
     const auto original = document.encodeUpdate();
     // Insertion can fail after deletion; the published replica must retain both.
-    QVERIFY_EXCEPTION_THROWN((void)document.editText(1, 2, std::string_view("\xFF", 1)), CoreEngineException);
+    QVERIFY_EXCEPTION_THROWN((void)document.editText(1, 2, std::string_view("\xFF", 1)), LotusCoreException);
     QCOMPARE(document.encodeUpdate(), original);
-    QVERIFY_EXCEPTION_THROWN((void)document.editText(2, 1, "x"), CoreEngineException);
+    QVERIFY_EXCEPTION_THROWN((void)document.editText(2, 1, "x"), LotusCoreException);
     QCOMPARE(document.encodeUpdate(), original);
     auto peer = SynchronizedDocument::create(211);
     peer.applyUpdate(original);

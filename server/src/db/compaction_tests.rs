@@ -286,7 +286,7 @@ impl Drop for TemporaryDb {
 #[test]
 fn interrupted_prune_reuses_durable_snapshot_and_rolls_back_receipts() {
     let dir =
-        TemporaryDb(std::env::temp_dir().join(format!("kb-compaction-test-{}", Uuid::new_v4())));
+        TemporaryDb(std::env::temp_dir().join(format!("lotus-compaction-test-{}", Uuid::new_v4())));
     let path = dir.0.join("repo.sqlite");
     let f = Fixture::create(path.to_str().unwrap());
     let delta = f.delta(insert(&Doc::new(), "saved"), "saved");

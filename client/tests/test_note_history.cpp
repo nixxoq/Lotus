@@ -13,7 +13,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
-using namespace kb_sync;
+using namespace lotus_sync;
 
 namespace {
 
@@ -33,7 +33,7 @@ private slots:
         QVERIFY(temporary.isValid());
         core::Vault vault;
         QVERIFY(vault.open(temporary.path()));
-        const auto database = temporary.filePath(".kb/history-test.sqlite");
+        const auto database = temporary.filePath(".lotus/history-test.sqlite");
         const auto oldPath = temporary.filePath("Before.md");
         const auto newPath = temporary.filePath("After.md");
         const QByteArray changed = QByteArray::fromHex("efbbbf") + QStringLiteral("До 😀\r\n").toUtf8();
@@ -93,14 +93,14 @@ private slots:
         const auto url = QUrl(QStringLiteral("http://127.0.0.1:%1").arg(port));
         QProcess server;
         auto environment = QProcessEnvironment::systemEnvironment();
-        environment.insert("KB_BIND_ADDRESS", QStringLiteral("127.0.0.1:%1").arg(port));
-        environment.insert("KB_DATABASE_PATH", temporary.filePath("server.sqlite"));
-        environment.insert("KB_STORAGE_PATH", temporary.filePath("server-storage"));
-        environment.insert("KB_JWT_SECRET", QStringLiteral("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
-        environment.insert("KB_PBKDF2_ITERATIONS", "1000");
-        environment.remove("KB_SYNC_PRUNE");
+        environment.insert("LOTUS_BIND_ADDRESS", QStringLiteral("127.0.0.1:%1").arg(port));
+        environment.insert("LOTUS_DATABASE_PATH", temporary.filePath("server.sqlite"));
+        environment.insert("LOTUS_STORAGE_PATH", temporary.filePath("server-storage"));
+        environment.insert("LOTUS_JWT_SECRET", QStringLiteral("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+        environment.insert("LOTUS_PBKDF2_ITERATIONS", "1000");
+        environment.remove("LOTUS_SYNC_PRUNE");
         server.setProcessEnvironment(environment);
-        server.start(QStringLiteral(KB_SERVER_BIN), {});
+        server.start(QStringLiteral(LOTUS_SERVER_BIN), {});
         QVERIFY2(server.waitForStarted(5000), qPrintable(server.errorString()));
         const auto stop = qScopeGuard([&] {
             server.terminate();
@@ -125,7 +125,7 @@ private slots:
         core::Vault vault;
         QVERIFY(vault.open(local.path()));
         const auto file = local.filePath("Offline.md");
-        const auto database = local.filePath(".kb/history.sqlite");
+        const auto database = local.filePath(".lotus/history.sqlite");
         ChangeQueue queue;
         QVERIFY(queue.open(database));
         QVERIFY(queue.bindRemoteVault(url.toString(), remoteVault.vault_id));

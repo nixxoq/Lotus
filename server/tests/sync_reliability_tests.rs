@@ -4,7 +4,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kb_server::{
+use lotus_server::{
     api::{AppState, create_router},
     config::ServerConfig,
     crypto::token::{TokenClaims, create_session_token},
@@ -244,6 +244,10 @@ async fn document_paths_reject_escape_and_unicode_collisions() {
         "C:/a.md",
         "a\0.md",
         ".kb/secret.md",
+        ".lotus/secret.md",
+        "notes/.LoTuS/secret.md",
+        "notes/.KB/secret.md",
+        "notes/.obsidian/secret.md",
     ] {
         let (status, error) = call(
             &app,
@@ -564,7 +568,7 @@ fn token_for_unknown(state: &AppState) -> String {
 #[tokio::test]
 async fn chunked_transfer_survives_database_reopen_and_download_is_bounded() {
     use base64::Engine;
-    let path = std::env::temp_dir().join(format!("kb-upload-{}.db", Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("lotus-upload-{}.db", Uuid::new_v4()));
     let (app, state, _, vault, token) =
         fixture_database(Database::open(path.to_str().unwrap()).unwrap());
     let id = Uuid::new_v4();

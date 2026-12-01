@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core_engine.h"
+#include "lotus_core.h"
 #include <QByteArrayView>
 #include <QString>
 #include <limits>
@@ -13,38 +13,38 @@
 #include <utility>
 #include <vector>
 
-namespace kb_sync {
+namespace lotus_sync {
 
-class CoreEngineException : public std::runtime_error {
+class LotusCoreException : public std::runtime_error {
 public:
-    CoreEngineException(CoreEngineErrorCode code, std::string message)
+    LotusCoreException(LotusCoreErrorCode code, std::string message)
         : std::runtime_error(std::move(message)), m_code(code) {}
 
-    [[nodiscard]] CoreEngineErrorCode code() const noexcept { return m_code; }
+    [[nodiscard]] LotusCoreErrorCode code() const noexcept { return m_code; }
 
 private:
-    CoreEngineErrorCode m_code;
+    LotusCoreErrorCode m_code;
 };
 
-inline std::string getLastErrorDescription(CoreEngineErrorCode code) {
+inline std::string getLastErrorDescription(LotusCoreErrorCode code) {
     char buf[512] = {0};
-    size_t len = core_engine_last_error_message(buf, sizeof(buf));
+    size_t len = lotus_core_last_error_message(buf, sizeof(buf));
     if (len > 0 && buf[0] != '\0') {
         return std::string(buf);
     }
-    return std::string(core_engine_error_string(code));
+    return std::string(lotus_core_error_string(code));
 }
 
-inline void checkCoreEngineResult(CoreEngineErrorCode code, const char* context) {
-    if (code != CORE_ENGINE_OK) {
-        throw CoreEngineException(code, std::string(context) + " failed (" +
+inline void checkLotusCoreResult(LotusCoreErrorCode code, const char* context) {
+    if (code != LOTUS_CORE_OK) {
+        throw LotusCoreException(code, std::string(context) + " failed (" +
                                       std::to_string(static_cast<int>(code)) + "): " +
                                       getLastErrorDescription(code));
     }
 }
 
 /**
- * Thread-safe, move-only wrapper uniquely owning a Rust CoreEngineDocumentHandle.
+ * Thread-safe, move-only wrapper uniquely owning a Rust LotusCoreDocumentHandle.
  *
  * All operations, including destruction and handle reset, are serialized via
  * an internal mutex. This prevents concurrent execution and use-after-free
@@ -52,7 +52,7 @@ inline void checkCoreEngineResult(CoreEngineErrorCode code, const char* context)
  */
 class SynchronizedDocument {
 private:
-    explicit SynchronizedDocument(CoreEngineDocumentHandle* raw) noexcept : m_handle(raw) {}
+    explicit SynchronizedDocument(LotusCoreDocumentHandle* raw) noexcept : m_handle(raw) {}
 
 public:
     SynchronizedDocument() noexcept : m_handle(nullptr) {}
@@ -73,7 +73,7 @@ public:
         if (this != &other) {
             std::scoped_lock lock(m_mutex, other.m_mutex);
             if (m_handle) {
-                core_engine_document_destroy(m_handle);
+                lotus_core_document_destroy(m_handle);
             }
             m_handle = std::exchange(other.m_handle, nullptr);
         }
@@ -81,9 +81,9 @@ public:
     }
 
     static SynchronizedDocument create(uint64_t client_id = 0) {
-        CoreEngineDocumentHandle* raw = nullptr;
-        CoreEngineErrorCode err = core_engine_document_create(client_id, &raw);
-        checkCoreEngineResult(err, "core_engine_document_create");
+        LotusCoreDocumentHandle* raw = nullptr;
+        LotusCoreErrorCode err = lotus_core_document_create(client_id, &raw);
+        checkLotusCoreResult(err, "lotus_core_document_create");
         return SynchronizedDocument(raw);
     }
 
@@ -92,21 +92,21 @@ public:
     }
 
     static void validateSnapshot(const QByteArray &bytes) {
-        checkCoreEngineResult(core_engine_validate_snapshot(
+        checkLotusCoreResult(lotus_core_validate_snapshot(
             reinterpret_cast<const uint8_t *>(bytes.constData()), size_t(bytes.size())),
-            "core_engine_validate_snapshot");
+            "lotus_core_validate_snapshot");
     }
 
-    static SynchronizedDocument adoptRawOwnership(CoreEngineDocumentHandle* raw) noexcept {
+    static SynchronizedDocument adoptRawOwnership(LotusCoreDocumentHandle* raw) noexcept {
         return SynchronizedDocument(raw);
     }
 
     void reset() noexcept {
         std::unique_lock<std::mutex> lock(m_mutex);
         if (m_handle) {
-            CoreEngineDocumentHandle* raw = m_handle;
+            LotusCoreDocumentHandle* raw = m_handle;
             m_handle = nullptr;
-            core_engine_document_destroy(raw);
+            lotus_core_document_destroy(raw);
         }
     }
 
@@ -123,8 +123,8 @@ public:
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         uint64_t cid = 0;
-        CoreEngineErrorCode err = core_engine_document_client_id(m_handle, &cid);
-        checkCoreEngineResult(err, "core_engine_document_client_id");
+        LotusCoreErrorCode err = lotus_core_document_client_id(m_handle, &cid);
+        checkLotusCoreResult(err, "lotus_core_document_client_id");
         return cid;
     }
 
@@ -132,18 +132,18 @@ public:
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         std::string branch_str(branch);
-        CoreEngineErrorCode err = core_engine_document_insert_text(
+        LotusCoreErrorCode err = lotus_core_document_insert_text(
             m_handle, branch_str.c_str(), index, chunk.data(), chunk.size());
-        checkCoreEngineResult(err, "core_engine_document_insert_text");
+        checkLotusCoreResult(err, "lotus_core_document_insert_text");
     }
 
     void deleteText(std::string_view branch, uint32_t index, uint32_t len) {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         std::string branch_str(branch);
-        CoreEngineErrorCode err =
-            core_engine_document_delete_text(m_handle, branch_str.c_str(), index, len);
-        checkCoreEngineResult(err, "core_engine_document_delete_text");
+        LotusCoreErrorCode err =
+            lotus_core_document_delete_text(m_handle, branch_str.c_str(), index, len);
+        checkLotusCoreResult(err, "lotus_core_document_delete_text");
     }
 
     void applyLocalEdit(uint32_t index, uint32_t removed, std::string_view inserted,
@@ -151,16 +151,16 @@ public:
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         const std::string name(branch);
-        checkCoreEngineResult(core_engine_document_apply_local_edit(
+        checkLotusCoreResult(lotus_core_document_apply_local_edit(
             m_handle, name.c_str(), index, removed, inserted.data(), inserted.size()),
-            "core_engine_document_apply_local_edit");
+            "lotus_core_document_apply_local_edit");
     }
 
-    void applyLocalEdits(const std::vector<CoreEngineTextEdit> &edits) {
+    void applyLocalEdits(const std::vector<LotusCoreTextEdit> &edits) {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        checkCoreEngineResult(core_engine_document_apply_local_edits(m_handle, "default", edits.data(), edits.size()),
-                              "core_engine_document_apply_local_edits");
+        checkLotusCoreResult(lotus_core_document_apply_local_edits(m_handle, "default", edits.data(), edits.size()),
+                              "lotus_core_document_apply_local_edits");
     }
 
     [[nodiscard]] bool undoLocal(std::string_view branch = "default") {
@@ -176,12 +176,12 @@ public:
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         const std::string name(branch);
-        CoreEngineByteBuffer anchor{};
-        const auto release = [](CoreEngineByteBuffer* buffer) { core_engine_byte_buffer_free(buffer); };
-        const std::unique_ptr<CoreEngineByteBuffer, decltype(release)> guard(&anchor, release);
-        checkCoreEngineResult(core_engine_document_create_text_anchor(
+        LotusCoreByteBuffer anchor{};
+        const auto release = [](LotusCoreByteBuffer* buffer) { lotus_core_byte_buffer_free(buffer); };
+        const std::unique_ptr<LotusCoreByteBuffer, decltype(release)> guard(&anchor, release);
+        checkLotusCoreResult(lotus_core_document_create_text_anchor(
             m_handle, name.c_str(), index, associateBefore, &anchor),
-            "core_engine_document_create_text_anchor");
+            "lotus_core_document_create_text_anchor");
         return {anchor.data, anchor.data + anchor.length};
     }
 
@@ -193,9 +193,9 @@ public:
         const std::string name(branch);
         uint32_t position = 0;
         uint8_t resolved = 0;
-        checkCoreEngineResult(core_engine_document_resolve_text_anchor(
+        checkLotusCoreResult(lotus_core_document_resolve_text_anchor(
             m_handle, name.c_str(), encoded.data(), encoded.size(), &position, &resolved),
-            "core_engine_document_resolve_text_anchor");
+            "lotus_core_document_resolve_text_anchor");
         return resolved ? std::optional(position) : std::nullopt;
     }
 
@@ -203,16 +203,16 @@ public:
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         std::string branch_str(branch);
-        CoreEngineStringBuffer buf{nullptr, 0, 0};
-        CoreEngineErrorCode err =
-            core_engine_document_get_text(m_handle, branch_str.c_str(), &buf);
-        checkCoreEngineResult(err, "core_engine_document_get_text");
+        LotusCoreStringBuffer buf{nullptr, 0, 0};
+        LotusCoreErrorCode err =
+            lotus_core_document_get_text(m_handle, branch_str.c_str(), &buf);
+        checkLotusCoreResult(err, "lotus_core_document_get_text");
 
         std::string res;
         if (buf.data && buf.length > 0) {
             res.assign(buf.data, buf.length);
         }
-        core_engine_string_buffer_free(&buf);
+        lotus_core_string_buffer_free(&buf);
         return res;
     }
 
@@ -221,24 +221,24 @@ public:
         ensureValid();
         std::string branch_str(branch);
         uint32_t len = 0;
-        CoreEngineErrorCode err =
-            core_engine_document_get_text_length(m_handle, branch_str.c_str(), &len);
-        checkCoreEngineResult(err, "core_engine_document_get_text_length");
+        LotusCoreErrorCode err =
+            lotus_core_document_get_text_length(m_handle, branch_str.c_str(), &len);
+        checkLotusCoreResult(err, "lotus_core_document_get_text_length");
         return len;
     }
 
     [[nodiscard]] std::vector<uint8_t> stateVector() const {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineByteBuffer buf{nullptr, 0, 0};
-        CoreEngineErrorCode err = core_engine_document_state_vector(m_handle, &buf);
-        checkCoreEngineResult(err, "core_engine_document_state_vector");
+        LotusCoreByteBuffer buf{nullptr, 0, 0};
+        LotusCoreErrorCode err = lotus_core_document_state_vector(m_handle, &buf);
+        checkLotusCoreResult(err, "lotus_core_document_state_vector");
 
         std::vector<uint8_t> res;
         if (buf.data && buf.length > 0) {
             res.assign(buf.data, buf.data + buf.length);
         }
-        core_engine_byte_buffer_free(&buf);
+        lotus_core_byte_buffer_free(&buf);
         return res;
     }
 
@@ -246,19 +246,19 @@ public:
         const std::vector<uint8_t>& state_vector = {}) const {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineByteBuffer buf{nullptr, 0, 0};
+        LotusCoreByteBuffer buf{nullptr, 0, 0};
         const uint8_t* sv_ptr = state_vector.empty() ? nullptr : state_vector.data();
         size_t sv_len = state_vector.size();
 
-        CoreEngineErrorCode err =
-            core_engine_document_encode_update(m_handle, sv_ptr, sv_len, &buf);
-        checkCoreEngineResult(err, "core_engine_document_encode_update");
+        LotusCoreErrorCode err =
+            lotus_core_document_encode_update(m_handle, sv_ptr, sv_len, &buf);
+        checkLotusCoreResult(err, "lotus_core_document_encode_update");
 
         std::vector<uint8_t> res;
         if (buf.data && buf.length > 0) {
             res.assign(buf.data, buf.data + buf.length);
         }
-        core_engine_byte_buffer_free(&buf);
+        lotus_core_byte_buffer_free(&buf);
         return res;
     }
 
@@ -268,9 +268,9 @@ public:
         }
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineErrorCode err =
-            core_engine_document_apply_update(m_handle, update_data.data(), update_data.size());
-        checkCoreEngineResult(err, "core_engine_document_apply_update");
+        LotusCoreErrorCode err =
+            lotus_core_document_apply_update(m_handle, update_data.data(), update_data.size());
+        checkLotusCoreResult(err, "lotus_core_document_apply_update");
     }
 
     // The callback owns an isolated candidate until durable persistence succeeds.
@@ -280,16 +280,16 @@ public:
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         uint64_t client_id = 0;
-        checkCoreEngineResult(core_engine_document_client_id(m_handle, &client_id),
-                              "core_engine_document_client_id");
-        CoreEngineByteBuffer snapshot{nullptr, 0, 0};
-        checkCoreEngineResult(core_engine_document_encode_update(m_handle, nullptr, 0, &snapshot),
-                              "core_engine_document_encode_update");
-        auto release_snapshot = [](CoreEngineByteBuffer* buffer) { core_engine_byte_buffer_free(buffer); };
-        const std::unique_ptr<CoreEngineByteBuffer, decltype(release_snapshot)> guard(&snapshot, release_snapshot);
+        checkLotusCoreResult(lotus_core_document_client_id(m_handle, &client_id),
+                              "lotus_core_document_client_id");
+        LotusCoreByteBuffer snapshot{nullptr, 0, 0};
+        checkLotusCoreResult(lotus_core_document_encode_update(m_handle, nullptr, 0, &snapshot),
+                              "lotus_core_document_encode_update");
+        auto release_snapshot = [](LotusCoreByteBuffer* buffer) { lotus_core_byte_buffer_free(buffer); };
+        const std::unique_ptr<LotusCoreByteBuffer, decltype(release_snapshot)> guard(&snapshot, release_snapshot);
         auto candidate = create(client_id);
-        checkCoreEngineResult(core_engine_document_apply_update(candidate.m_handle, snapshot.data, snapshot.length),
-                              "core_engine_document_apply_update");
+        checkLotusCoreResult(lotus_core_document_apply_update(candidate.m_handle, snapshot.data, snapshot.length),
+                              "lotus_core_document_apply_update");
         if (!std::forward<Fn>(commit)(candidate)) return false;
         std::swap(m_handle, candidate.m_handle);
         return true;
@@ -313,15 +313,15 @@ public:
     [[nodiscard]] std::vector<uint8_t> replaceText(std::string_view text,
                                                   std::string_view branch = "default", bool trackLocal = false) {
         if (text.size() > static_cast<size_t>(std::numeric_limits<qsizetype>::max())) {
-            throw CoreEngineException(CORE_ENGINE_ERR_INVALID_ARGUMENT, "Text is too large");
+            throw LotusCoreException(LOTUS_CORE_ERR_INVALID_ARGUMENT, "Text is too large");
         }
         const QByteArrayView bytes(text.data(), static_cast<qsizetype>(text.size()));
         if (!bytes.isValidUtf8()) {
-            throw CoreEngineException(CORE_ENGINE_ERR_INVALID_UTF8, "Replacement text is not valid UTF-8");
+            throw LotusCoreException(LOTUS_CORE_ERR_INVALID_UTF8, "Replacement text is not valid UTF-8");
         }
         const QString after = QString::fromUtf8(bytes);
         if (after.size() > std::numeric_limits<uint32_t>::max()) {
-            throw CoreEngineException(CORE_ENGINE_ERR_INVALID_ARGUMENT, "Text exceeds the UTF-16 index limit");
+            throw LotusCoreException(LOTUS_CORE_ERR_INVALID_ARGUMENT, "Text exceeds the UTF-16 index limit");
         }
         std::vector<uint8_t> delta;
         const auto replace = [&](SynchronizedDocument &candidate) {
@@ -368,8 +368,8 @@ private:
         ensureValid();
         const std::string name(branch);
         uint8_t changed = 0;
-        checkCoreEngineResult(core_engine_document_local_history_step(m_handle, name.c_str(), redo, &changed),
-                              "core_engine_document_local_history_step");
+        checkLotusCoreResult(lotus_core_document_local_history_step(m_handle, name.c_str(), redo, &changed),
+                              "lotus_core_document_local_history_step");
         return changed != 0;
     }
 
@@ -380,7 +380,7 @@ private:
     }
 
     mutable std::mutex m_mutex;
-    CoreEngineDocumentHandle* m_handle = nullptr;
+    LotusCoreDocumentHandle* m_handle = nullptr;
 };
 
 /**
@@ -388,7 +388,7 @@ private:
  */
 class SynchronizedAwareness {
 private:
-    explicit SynchronizedAwareness(CoreEngineAwarenessHandle* raw) noexcept : m_handle(raw) {}
+    explicit SynchronizedAwareness(LotusCoreAwarenessHandle* raw) noexcept : m_handle(raw) {}
 
 public:
     SynchronizedAwareness() noexcept : m_handle(nullptr) {}
@@ -409,7 +409,7 @@ public:
         if (this != &other) {
             std::scoped_lock lock(m_mutex, other.m_mutex);
             if (m_handle) {
-                core_engine_awareness_destroy(m_handle);
+                lotus_core_awareness_destroy(m_handle);
             }
             m_handle = std::exchange(other.m_handle, nullptr);
         }
@@ -419,18 +419,18 @@ public:
     static SynchronizedAwareness create(const SynchronizedDocument& doc) {
         std::unique_lock<std::mutex> lock(doc.m_mutex);
         doc.ensureValid();
-        CoreEngineAwarenessHandle* raw = nullptr;
-        CoreEngineErrorCode err = core_engine_awareness_create(doc.m_handle, &raw);
-        checkCoreEngineResult(err, "core_engine_awareness_create");
+        LotusCoreAwarenessHandle* raw = nullptr;
+        LotusCoreErrorCode err = lotus_core_awareness_create(doc.m_handle, &raw);
+        checkLotusCoreResult(err, "lotus_core_awareness_create");
         return SynchronizedAwareness(raw);
     }
 
     void reset() noexcept {
         std::unique_lock<std::mutex> lock(m_mutex);
         if (m_handle) {
-            CoreEngineAwarenessHandle* raw = m_handle;
+            LotusCoreAwarenessHandle* raw = m_handle;
             m_handle = nullptr;
-            core_engine_awareness_destroy(raw);
+            lotus_core_awareness_destroy(raw);
         }
     }
 
@@ -443,62 +443,62 @@ public:
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
         uint64_t cid = 0;
-        CoreEngineErrorCode err = core_engine_awareness_client_id(m_handle, &cid);
-        checkCoreEngineResult(err, "core_engine_awareness_client_id");
+        LotusCoreErrorCode err = lotus_core_awareness_client_id(m_handle, &cid);
+        checkLotusCoreResult(err, "lotus_core_awareness_client_id");
         return cid;
     }
 
     void setLocalState(std::string_view json_state) {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineErrorCode err = core_engine_awareness_set_local_state(
+        LotusCoreErrorCode err = lotus_core_awareness_set_local_state(
             m_handle, json_state.data(), json_state.size());
-        checkCoreEngineResult(err, "core_engine_awareness_set_local_state");
+        checkLotusCoreResult(err, "lotus_core_awareness_set_local_state");
     }
 
     [[nodiscard]] std::string getLocalState() const {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineStringBuffer buf{nullptr, 0, 0};
-        CoreEngineErrorCode err = core_engine_awareness_get_local_state(m_handle, &buf);
-        checkCoreEngineResult(err, "core_engine_awareness_get_local_state");
+        LotusCoreStringBuffer buf{nullptr, 0, 0};
+        LotusCoreErrorCode err = lotus_core_awareness_get_local_state(m_handle, &buf);
+        checkLotusCoreResult(err, "lotus_core_awareness_get_local_state");
 
         std::string res;
         if (buf.data && buf.length > 0) {
             res.assign(buf.data, buf.length);
         }
-        core_engine_string_buffer_free(&buf);
+        lotus_core_string_buffer_free(&buf);
         return res;
     }
 
     [[nodiscard]] std::string stateForClient(uint64_t client_id) const {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineStringBuffer buf{nullptr, 0, 0};
-        CoreEngineErrorCode err =
-            core_engine_awareness_get_state_for_client(m_handle, client_id, &buf);
-        checkCoreEngineResult(err, "core_engine_awareness_get_state_for_client");
+        LotusCoreStringBuffer buf{nullptr, 0, 0};
+        LotusCoreErrorCode err =
+            lotus_core_awareness_get_state_for_client(m_handle, client_id, &buf);
+        checkLotusCoreResult(err, "lotus_core_awareness_get_state_for_client");
 
         std::string res;
         if (buf.data && buf.length > 0) {
             res.assign(buf.data, buf.length);
         }
-        core_engine_string_buffer_free(&buf);
+        lotus_core_string_buffer_free(&buf);
         return res;
     }
 
     [[nodiscard]] std::vector<uint8_t> encodeUpdate() const {
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineByteBuffer buf{nullptr, 0, 0};
-        CoreEngineErrorCode err = core_engine_awareness_encode_update(m_handle, &buf);
-        checkCoreEngineResult(err, "core_engine_awareness_encode_update");
+        LotusCoreByteBuffer buf{nullptr, 0, 0};
+        LotusCoreErrorCode err = lotus_core_awareness_encode_update(m_handle, &buf);
+        checkLotusCoreResult(err, "lotus_core_awareness_encode_update");
 
         std::vector<uint8_t> res;
         if (buf.data && buf.length > 0) {
             res.assign(buf.data, buf.data + buf.length);
         }
-        core_engine_byte_buffer_free(&buf);
+        lotus_core_byte_buffer_free(&buf);
         return res;
     }
 
@@ -508,9 +508,9 @@ public:
         }
         std::unique_lock<std::mutex> lock(m_mutex);
         ensureValid();
-        CoreEngineErrorCode err =
-            core_engine_awareness_apply_update(m_handle, update_data.data(), update_data.size());
-        checkCoreEngineResult(err, "core_engine_awareness_apply_update");
+        LotusCoreErrorCode err =
+            lotus_core_awareness_apply_update(m_handle, update_data.data(), update_data.size());
+        checkLotusCoreResult(err, "lotus_core_awareness_apply_update");
     }
 
 private:
@@ -521,11 +521,11 @@ private:
     }
 
     mutable std::mutex m_mutex;
-    CoreEngineAwarenessHandle* m_handle = nullptr;
+    LotusCoreAwarenessHandle* m_handle = nullptr;
 };
 
 // Aliases for compatibility
 using DocumentHandle = SynchronizedDocument;
 using AwarenessHandle = SynchronizedAwareness;
 
-} // namespace kb_sync
+} // namespace lotus_sync

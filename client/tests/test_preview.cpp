@@ -17,6 +17,13 @@ class TestPreview : public QObject {
     Q_OBJECT
 
 private slots:
+    void noteResourcesAndPublicInvitesUseSeparateSchemes() {
+        QTextDocument document;
+        const QString invite = QStringLiteral("lotus://join?server=https://example.com#") + QString(43, u'a');
+        core::MarkdownRenderer::renderDocument(document, QStringLiteral("[[Note]] [Invite](") + invite + u')');
+        QCOMPARE(document.find(QStringLiteral("Note")).charFormat().anchorHref(), QStringLiteral("lotus-note:///Note"));
+        QCOMPARE(QUrl(document.find(QStringLiteral("Invite")).charFormat().anchorHref()), QUrl(invite));
+    }
     void imagesAndGeoGebraAttachmentsRemainSeparate() {
         const QString source = QStringLiteral("![photo|80x40](assets/photo.png)\n\n"
             "![Wave](assets/wave.ggb)\n\n![[assets/circle.ggb|3d]]\n");
@@ -92,7 +99,7 @@ private slots:
         for (auto caret : {markdown.indexOf(u"link") + 1, markdown.indexOf(u"code") + 1}) {
             const auto map = core::MarkdownRenderer::renderDocument(document, markdown, caret);
             QVERIFY(document.toPlainText().contains(u"a link and code"));
-            QCOMPARE(document.find(QStringLiteral("link")).charFormat().anchorHref(), QStringLiteral("kb:///Note"));
+            QCOMPARE(document.find(QStringLiteral("link")).charFormat().anchorHref(), QStringLiteral("lotus-note:///Note"));
             QCOMPARE(document.find(QStringLiteral("code")).charFormat().fontFamilies().toStringList(),
                      QStringList{QStringLiteral("monospace")});
             QCOMPARE(map.sourcePosition(map.documentPosition(caret)), caret);
@@ -107,10 +114,10 @@ private slots:
         const int refOne = markdown.indexOf(u"[^n]");
         const int refTwo = markdown.indexOf(u"[^n]", refOne + 1);
         const int definition = markdown.indexOf(u"[^n]: **");
-        const auto target = QStringLiteral("kb-footnote:/%1").arg(definition);
+        const auto target = QStringLiteral("lotus-footnote:/%1").arg(definition);
         const auto anchors = document.find(QStringLiteral("↩1"));
-        QCOMPARE(anchors.charFormat().anchorHref(), QStringLiteral("kb-footnote:/%1").arg(refOne));
-        QCOMPARE(document.find(QStringLiteral("↩2")).charFormat().anchorHref(), QStringLiteral("kb-footnote:/%1").arg(refTwo));
+        QCOMPARE(anchors.charFormat().anchorHref(), QStringLiteral("lotus-footnote:/%1").arg(refOne));
+        QCOMPARE(document.find(QStringLiteral("↩2")).charFormat().anchorHref(), QStringLiteral("lotus-footnote:/%1").arg(refTwo));
         QTextCursor marker(&document);
         marker.setPosition(map.documentPosition(refOne));
         marker.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
@@ -148,7 +155,7 @@ private slots:
         }
         QVERIFY(document.toPlainText().contains(u"1. = "));
         QCOMPARE(document.find(QStringLiteral("bold")).charFormat().fontWeight(), QFont::Bold);
-        QCOMPARE(document.find(QStringLiteral("inside")).charFormat().anchorHref(), QStringLiteral("kb:///Note"));
+        QCOMPARE(document.find(QStringLiteral("inside")).charFormat().anchorHref(), QStringLiteral("lotus-note:///Note"));
         QVERIFY(document.find(QStringLiteral("quote")).charFormat().fontItalic());
         QVERIFY(document.toPlainText().contains(u"$code$"));
         QVERIFY(document.toPlainText().contains(u"$$literal$$ [[Not a link]]"));
@@ -209,29 +216,29 @@ private slots:
         options.load = [&](const QString &) -> std::optional<QString> { return child; };
         core::MarkdownRenderer::renderDocument(document, QStringLiteral("![[Child#Chosen]]"), -1, options);
         QCOMPARE(document.find(QStringLiteral("inside")).charFormat().anchorHref(),
-                 QStringLiteral("kb-footnote:/%1?note=Child.md").arg(child.indexOf(u"[^inside]:")));
+                 QStringLiteral("lotus-footnote:/%1?note=Child.md").arg(child.indexOf(u"[^inside]:")));
         QCOMPARE(document.find(QStringLiteral("elsewhere")).charFormat().anchorHref(),
-                 QStringLiteral("kb-footnote:/%1?note=Child.md").arg(child.indexOf(u"[^elsewhere]:")));
+                 QStringLiteral("lotus-footnote:/%1?note=Child.md").arg(child.indexOf(u"[^elsewhere]:")));
         QCOMPARE(document.find(QStringLiteral("↩")).charFormat().anchorHref(),
-                 QStringLiteral("kb-footnote:/%1?note=Child.md").arg(child.indexOf(u"[^inside]")));
+                 QStringLiteral("lotus-footnote:/%1?note=Child.md").arg(child.indexOf(u"[^inside]")));
     }
 
     void testVaultImageContainment() {
         QTemporaryDir root, outside;
         QVERIFY(QDir().mkpath(root.filePath("assets")));
-        QVERIFY(QDir().mkpath(root.filePath(".kb")));
+        QVERIFY(QDir().mkpath(root.filePath(".lotus")));
         QImage image(2, 2, QImage::Format_ARGB32);
         image.fill(Qt::blue);
         QVERIFY(image.save(root.filePath("assets/image.png")));
         QVERIFY(image.save(outside.filePath("outside.png")));
-        QVERIFY(image.save(root.filePath(".kb/private.png")));
+        QVERIFY(image.save(root.filePath(".lotus/private.png")));
         QVERIFY(QFile::link(outside.filePath("outside.png"), root.filePath("assets/linked.png")));
         struct PreviewProbe : ui::VaultPreviewBrowser { using VaultPreviewBrowser::loadResource; } browser;
         browser.setNote(root.path(), "note.md");
-        const auto resource = browser.loadResource(QTextDocument::ImageResource, QUrl("kb:///assets%2Fimage.png"));
+        const auto resource = browser.loadResource(QTextDocument::ImageResource, QUrl("lotus-note:///assets%2Fimage.png"));
         QCOMPARE(qvariant_cast<QImage>(resource).size(), QSize(2, 2));
         for (const auto &url : {QUrl::fromLocalFile(outside.filePath("outside.png")), QUrl("assets/linked.png"),
-                QUrl("kb:///.kb%2Fprivate.png"), QUrl("../outside.png"), QUrl("https://example.com/image.png")})
+                QUrl("lotus-note:///.lotus%2Fprivate.png"), QUrl("../outside.png"), QUrl("https://example.com/image.png")})
             QVERIFY(!browser.loadResource(QTextDocument::ImageResource, url).isValid());
 
         browser.resize(300, 120);
@@ -256,7 +263,7 @@ private slots:
         QVERIFY(!drawsPhoto(QUrl::fromLocalFile(outside.filePath("outside.png")).toString(QUrl::FullyEncoded)));
         QVERIFY(!drawsPhoto(QDir(root.path()).relativeFilePath(outside.filePath("outside.png"))));
         QVERIFY(!drawsPhoto(QStringLiteral("assets/linked.png")));
-        QVERIFY(!drawsPhoto(QStringLiteral(".kb/private.png")));
+        QVERIFY(!drawsPhoto(QStringLiteral(".lotus/private.png")));
 
         QFile embed(root.filePath("assets/Embed.md"));
         QVERIFY(embed.open(QIODevice::WriteOnly));
@@ -469,7 +476,7 @@ void TestPreview::testWikilinkTransformationBasic() {
     QString md = QStringLiteral("Check out [[Architecture]] for details.");
     QString transformed = core::MarkdownRenderer::transformWikilinks(md);
 
-    QVERIFY(transformed.contains(QStringLiteral("href=\"kb:///Architecture\"")));
+    QVERIFY(transformed.contains(QStringLiteral("href=\"lotus-note:///Architecture\"")));
     QVERIFY(transformed.contains(QStringLiteral(">Architecture</a>")));
     QVERIFY(!transformed.contains(QStringLiteral("[[Architecture]]")));
 }
@@ -478,7 +485,7 @@ void TestPreview::testWikilinkWithAlias() {
     QString md = QStringLiteral("See [[Architecture|System Design]] for specs.");
     QString transformed = core::MarkdownRenderer::transformWikilinks(md);
 
-    QVERIFY(transformed.contains(QStringLiteral("href=\"kb:///Architecture\"")));
+    QVERIFY(transformed.contains(QStringLiteral("href=\"lotus-note:///Architecture\"")));
     QVERIFY(transformed.contains(QStringLiteral(">System Design</a>")));
 }
 
@@ -486,7 +493,7 @@ void TestPreview::testWikilinkWithAnchorAndAlias() {
     QString md = QStringLiteral("Read [[Roadmap#Phase 2|Milestone Plan]].");
     QString transformed = core::MarkdownRenderer::transformWikilinks(md);
 
-    QVERIFY(transformed.contains(QStringLiteral("href=\"kb:///Roadmap#Phase%202\"")));
+    QVERIFY(transformed.contains(QStringLiteral("href=\"lotus-note:///Roadmap#Phase%202\"")));
     QVERIFY(transformed.contains(QStringLiteral(">Milestone Plan</a>")));
 }
 
@@ -494,18 +501,18 @@ void TestPreview::testImageEmbed() {
     QString md = QStringLiteral("Diagram:\n![[flowchart.png]]\nDone.");
     QString transformed = core::MarkdownRenderer::transformWikilinks(md);
 
-    QVERIFY(transformed.contains(QStringLiteral("<img src=\"kb:///flowchart.png\"")));
+    QVERIFY(transformed.contains(QStringLiteral("<img src=\"lotus-note:///flowchart.png\"")));
     QVERIFY(transformed.contains(QStringLiteral("alt=\"flowchart.png\"")));
 }
 
 void TestPreview::testEscapedFilenameAndCase() {
     const auto transformed = core::MarkdownRenderer::transformWikilinks(
         QStringLiteral("😀 [[Notes/New\\#\\[\\]\\|Name.md#Heading|Alias]] end"));
-    QVERIFY(transformed.contains(QStringLiteral("href=\"kb:///Notes%2FNew%23%5B%5D%7CName.md#Heading\"")));
+    QVERIFY(transformed.contains(QStringLiteral("href=\"lotus-note:///Notes%2FNew%23%5B%5D%7CName.md#Heading\"")));
     QVERIFY(transformed.startsWith(QStringLiteral("😀 <a ")));
     QVERIFY(transformed.endsWith(QStringLiteral(">Alias</a> end")));
     const auto embedded = core::MarkdownRenderer::transformWikilinks(QStringLiteral("![[image\\#.PNG|<image>]]"));
-    QVERIFY(embedded.contains(QStringLiteral("src=\"kb:///image%23.PNG\"")));
+    QVERIFY(embedded.contains(QStringLiteral("src=\"lotus-note:///image%23.PNG\"")));
     QVERIFY(embedded.contains(QStringLiteral("alt=\"&lt;image&gt;\"")));
 }
 
@@ -514,12 +521,12 @@ void TestPreview::testCodeAndEscapesRemainLiteral() {
         "---\nexample: [[Old]]\n---\n`[[Old]]`\n```md\n[[Old]]\n```\n"
         "~~~\n[[Old]]\n~~~\n    [[Old]]\n<!-- [[Old]] -->\n\\[[Old]]\n[[Live]]");
     auto expected = markdown;
-    expected.replace(QStringLiteral("[[Live]]"), QStringLiteral("<a href=\"kb:///Live\" class=\"kb-wikilink\">Live</a>"));
+    expected.replace(QStringLiteral("[[Live]]"), QStringLiteral("<a href=\"lotus-note:///Live\" class=\"lotus-wikilink\">Live</a>"));
     QCOMPARE(core::MarkdownRenderer::transformWikilinks(markdown), expected);
     const auto html = core::MarkdownRenderer::renderToHtml(QStringLiteral("`[[Old]]`\n\n[[Live]]"));
     QVERIFY(html.contains(QStringLiteral("[[Old]]")));
-    QVERIFY(!html.contains(QStringLiteral("kb:///Old")));
-    QVERIFY(html.contains(QStringLiteral("kb:///Live")));
+    QVERIFY(!html.contains(QStringLiteral("lotus-note:///Old")));
+    QVERIFY(html.contains(QStringLiteral("lotus-note:///Live")));
 }
 
 void TestPreview::testAliasMarkupEscaped() {
@@ -527,7 +534,7 @@ void TestPreview::testAliasMarkupEscaped() {
         QStringLiteral("[[Target|<img src=x onerror=\"boom\"> & text]]"));
     QVERIFY(transformed.contains(QStringLiteral("&lt;img src=x onerror=&quot;boom&quot;&gt; &amp; text")));
     QVERIFY(!transformed.contains(QStringLiteral("<img")));
-    QVERIFY(transformed.contains(QStringLiteral("href=\"kb:///Target\"")));
+    QVERIFY(transformed.contains(QStringLiteral("href=\"lotus-note:///Target\"")));
 }
 
 void TestPreview::testRenderToHtmlWithFrontmatter() {
@@ -644,7 +651,7 @@ void TestPreview::testSourceSpansAndActiveSyntax() {
     QCOMPARE(map.cells.size(), 8);
     QVERIFY(document.toPlainText().contains(QStringLiteral("a|b")));
     QVERIFY(!document.toPlainText().contains(QStringLiteral("<br>")));
-    QCOMPARE(document.find(QStringLiteral("alias")).charFormat().anchorHref(), QStringLiteral("kb:///Target"));
+    QCOMPARE(document.find(QStringLiteral("alias")).charFormat().anchorHref(), QStringLiteral("lotus-note:///Target"));
     const auto cell = map.cells[3];
     QCOMPARE(markdown.mid(cell.begin, cell.end - cell.begin), QStringLiteral("**🧭 compass** <br>second"));
     QCOMPARE(map.cells[4].begin, map.cells[4].end);

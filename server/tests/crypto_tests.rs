@@ -1,9 +1,9 @@
-use kb_server::crypto::device::{
+use lotus_server::crypto::device::{
     generate_test_keypair, sign_message, verify_device_signature, verify_device_signature_hex,
 };
-use kb_server::crypto::password::{hash_password, verify_password};
-use kb_server::crypto::token::{TokenClaims, create_session_token, verify_session_token};
-use kb_server::error::ServerError;
+use lotus_server::crypto::password::{hash_password, verify_password};
+use lotus_server::crypto::token::{TokenClaims, create_session_token, verify_session_token};
+use lotus_server::error::ServerError;
 use uuid::Uuid;
 
 #[test]

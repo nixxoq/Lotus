@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kb_server::{
+use lotus_server::{
     api::{AppState, create_router},
     config::ServerConfig,
     crypto::token::{TokenClaims, create_session_token},
@@ -174,7 +174,7 @@ async fn start(app: &Router, token: &str, id: Uuid, path: &str, data: &[u8]) -> 
 struct Disk(std::path::PathBuf);
 impl Disk {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("kb-attachments-{}", Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("lotus-attachments-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -345,7 +345,7 @@ async fn binary_chunks_round_trip_with_durable_offsets_and_exact_retry_binding()
 
 #[test]
 fn attachment_crash_writer() {
-    let Ok(path) = std::env::var("KB_ATTACHMENT_CRASH_DB") else {
+    let Ok(path) = std::env::var("LOTUS_ATTACHMENT_CRASH_DB") else {
         return;
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -367,7 +367,7 @@ async fn abrupt_process_exit_and_lost_publication_reply_resume_from_sqlite() {
     assert!(
         std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "attachment_crash_writer", "--nocapture"])
-            .env("KB_ATTACHMENT_CRASH_DB", disk.db())
+            .env("LOTUS_ATTACHMENT_CRASH_DB", disk.db())
             .status()
             .unwrap()
             .success()
@@ -658,7 +658,11 @@ async fn attachment_paths_share_document_namespace_and_reject_traversal_and_alia
         "a\\b",
         "a//b",
         ".kb/sync.sqlite",
+        ".lotus/sync.sqlite",
+        "notes/.LoTuS/recovery/data",
+        "notes/.KB/recovery/data",
         ".OBSIDIAN/a",
+        "notes/.obsidian/private.png",
         "CON.png",
         "a/aux",
         "nul.bin",

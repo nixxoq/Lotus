@@ -5,7 +5,7 @@
 #include <QUrl>
 #include <QWebSocket>
 
-namespace kb_sync {
+namespace lotus_sync {
 
 class LiveChannel final : public QObject {
     Q_OBJECT
@@ -48,4 +48,4 @@ private:
     int m_backoff{500};
 };
 
-} // namespace kb_sync
+} // namespace lotus_sync

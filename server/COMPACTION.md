@@ -7,12 +7,12 @@ the server's global delta IDs, filtered to that note.
 
 ## Rollout
 
-1. Deploy the server with the default `KB_SYNC_PRUNE=0`. Call the endpoint on a
+1. Deploy the server with the default `LOTUS_SYNC_PRUNE=0`. Call the endpoint on a
    test note. Verify that the snapshot can be downloaded and the entire
    journal can still be pulled.
 2. Upgrade the clients that synchronize the vault. Verify bootstrap and
-   recovery on a test server with `KB_SYNC_PRUNE=1`.
-3. Enable `KB_SYNC_PRUNE=1` on the updated server. A successful compaction call
+   recovery on a test server with `LOTUS_SYNC_PRUNE=1`.
+3. Enable `LOTUS_SYNC_PRUNE=1` on the updated server. A successful compaction call
    can now delete the rows covered by the snapshot. The setting applies to the
    server, and each compaction call acts on one document. Take a database backup
    before the first prune.

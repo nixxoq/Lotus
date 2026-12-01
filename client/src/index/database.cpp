@@ -143,7 +143,7 @@ static QString fullCaseFold(const QString &str) {
 }
 
 Database::Database() {
-    m_connection_name = QStringLiteral("local_kb_conn_%1").arg(reinterpret_cast<quintptr>(this));
+    m_connection_name = QStringLiteral("local_lotus_conn_%1").arg(reinterpret_cast<quintptr>(this));
 }
 
 Database::~Database() {

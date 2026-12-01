@@ -1,6 +1,6 @@
-use kb_server::api::{AppState, create_router};
-use kb_server::config::ServerConfig;
-use kb_server::db::Database;
+use lotus_server::api::{AppState, create_router};
+use lotus_server::config::ServerConfig;
+use lotus_server::db::Database;
 use std::error::Error;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -12,7 +12,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "kb_server=info,tower_http=info".into()),
+                .unwrap_or_else(|_| "lotus_server=info,tower_http=info".into()),
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     tracing::info!(
         bind_address = %config.bind_address,
         db_path = %config.database_path,
-        "Starting KnowledgeBase synchronization server"
+        "Starting Lotus synchronization server"
     );
 
     let db = Database::open(&config.database_path)?;

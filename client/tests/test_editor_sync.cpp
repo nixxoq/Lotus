@@ -40,6 +40,7 @@
 namespace {
 QByteArray swapTrigger, swapPath, swapTarget;
 bool metadataSwapped = false;
+bool denyLegacyInspection = false;
 std::atomic<bool> failArchiveWrite{false};
 }
 extern "C" int link(const char *, const char *) noexcept;
@@ -50,6 +51,7 @@ extern "C" ssize_t __wrap_write(int fd, const void *data, size_t size) {
 }
 extern "C" int __real_fstatat(int, const char *, struct stat *, int);
 extern "C" int __wrap_fstatat(int fd, const char *name, struct stat *status, int flags) {
+    if (denyLegacyInspection && QByteArray(name) == ".kb") { errno = EACCES; return -1; }
     const int result = __real_fstatat(fd, name, status, flags);
     const int previous_errno = errno;
     if (!swapTrigger.isEmpty() && swapTrigger == name) {
@@ -82,13 +84,13 @@ class TestEditorSync : public QObject {
         QFile file(path);
         return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
     }
-    static QByteArray snapshot(kb_sync::SynchronizedDocument &document) {
+    static QByteArray snapshot(lotus_sync::SynchronizedDocument &document) {
         const auto bytes = document.encodeUpdate();
         return QByteArray(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     }
-    static QString storedText(kb_sync::ChangeQueue &queue, const QString &id) {
+    static QString storedText(lotus_sync::ChangeQueue &queue, const QString &id) {
         const auto bytes = queue.getDocumentSnapshot(id);
-        auto document = kb_sync::SynchronizedDocument::create();
+        auto document = lotus_sync::SynchronizedDocument::create();
         document.applyUpdate(std::vector<uint8_t>(bytes.begin(), bytes.end()));
         return QString::fromStdString(document.getText("default"));
     }
@@ -147,11 +149,64 @@ class TestEditorSync : public QObject {
     static bool replaceWithRecovery(const QString &root, const QByteArray &bytes) {
         const auto result = core::AtomicFile::writeAtomicPreserving(
             QDir(root).filePath(QStringLiteral("note.md")), bytes,
-            QDir(root).filePath(QStringLiteral(".kb/recovery")), {});
+            QDir(root).filePath(QStringLiteral(".lotus/recovery")), {});
         return result.success;
     }
 
 private slots:
+    void legacyVaultIsRejectedBeforeSwitch_data() {
+        QTest::addColumn<QString>("entry");
+        for (const auto &kind : {"directory", "file", "broken-link", "mixed"})
+            QTest::newRow(kind) << QString::fromLatin1(kind);
+    }
+    void legacyVaultIsRejectedBeforeSwitch() {
+        QFETCH(QString, entry);
+        QTemporaryDir current, legacy;
+        const auto oldName = QStringLiteral(".") + QStringLiteral("kb");
+        const auto oldPath = legacy.filePath(oldName);
+        if (entry == u"file") QVERIFY(writeFile(oldPath, "legacy metadata"));
+        else if (entry == u"broken-link") QVERIFY(QFile::link(legacy.filePath("missing"), oldPath));
+        else {
+            QVERIFY(QDir().mkpath(oldPath));
+            QVERIFY(writeFile(oldPath + "/unsent.bin", "unsent edits"));
+        }
+        if (entry == u"mixed") QVERIFY(QDir().mkpath(legacy.filePath(".lotus")));
+        QVERIFY(writeFile(legacy.filePath("note.md"), "legacy note"));
+        const auto path = current.filePath("current.md");
+        QVERIFY(writeFile(path, "current note"));
+        ui::MainWindow window(current.path());
+        QVERIFY(window.openFile(path));
+        auto cursor = window.editor()->textCursor();
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertText(QStringLiteral(" local edit"));
+        QVERIFY(!window.openVault(legacy.path()));
+        QCOMPARE(window.editor()->filePath(), path);
+        QCOMPARE(window.editor()->toPlainText(), QStringLiteral("current note local edit"));
+        QVERIFY(window.editor()->document()->isModified());
+        QCOMPARE(readFile(path), QByteArray("current note"));
+        QCOMPARE(readFile(legacy.filePath("note.md")), QByteArray("legacy note"));
+        if (entry == u"file") QCOMPARE(readFile(oldPath), QByteArray("legacy metadata"));
+        else if (entry == u"broken-link") QVERIFY(QFileInfo(oldPath).isSymLink());
+        else QCOMPARE(readFile(oldPath + "/unsent.bin"), QByteArray("unsent edits"));
+        if (entry != u"mixed") QVERIFY(!QFileInfo::exists(legacy.filePath(".lotus")));
+        else QVERIFY(QDir(legacy.filePath(".lotus")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    }
+    void failedLegacyInspectionKeepsCurrentVault() {
+        QTemporaryDir current, candidate;
+        const auto path = current.filePath("current.md");
+        QVERIFY(writeFile(path, "current"));
+        ui::MainWindow window(current.path());
+        QVERIFY(window.openFile(path));
+        auto cursor = window.editor()->textCursor();
+        cursor.insertText(QStringLiteral("unsaved "));
+        const auto restore = qScopeGuard([] { denyLegacyInspection = false; });
+        denyLegacyInspection = true;
+        QVERIFY(!window.openVault(candidate.path()));
+        QCOMPARE(window.editor()->filePath(), path);
+        QCOMPARE(window.editor()->toPlainText(), QStringLiteral("unsaved current"));
+        QVERIFY(window.editor()->document()->isModified());
+        QVERIFY(QDir(candidate.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+    }
     void attachmentLinksStayInsideVaultAndDoNotExecuteBinaryFiles() {
         QTemporaryDir root, outside;
         QVERIFY(QDir().mkpath(root.filePath("assets")));
@@ -198,7 +253,7 @@ private slots:
         QVERIFY(writeFile(vault.filePath(QStringLiteral("note.md")), "original"));
         ui::MainWindow window(vault.path());
         QVERIFY(replaceWithRecovery(vault.path(), "current"));
-        QFile lock(vault.filePath(QStringLiteral(".kb/recovery/.lock")));
+        QFile lock(vault.filePath(QStringLiteral(".lotus/recovery/.lock")));
         QVERIFY(lock.open(QIODevice::ReadOnly));
         QVERIFY(::flock(lock.handle(), LOCK_EX) == 0);
         auto *action = window.findChild<QAction *>(QStringLiteral("recoveryStorageAction"));
@@ -230,7 +285,7 @@ private slots:
         QVERIFY(writeFile(vault.filePath(QStringLiteral("note.md")), "old inode"));
         ui::MainWindow window(vault.path());
         QVERIFY(replaceWithRecovery(vault.path(), "current"));
-        const auto recovery = vault.filePath(QStringLiteral(".kb/recovery"));
+        const auto recovery = vault.filePath(QStringLiteral(".lotus/recovery"));
         const auto before = recoveryFiles(recovery);
         QVERIFY(!before.isEmpty());
         auto *review = reviewRecovery(window, archive.path());
@@ -253,7 +308,7 @@ private slots:
         QFile held(note);
         QVERIFY(held.open(QIODevice::ReadWrite));
         QVERIFY(replaceWithRecovery(vault.path(), "current"));
-        const auto recovery = vault.filePath(QStringLiteral(".kb/recovery"));
+        const auto recovery = vault.filePath(QStringLiteral(".lotus/recovery"));
         const auto before = recoveryFiles(recovery);
         auto *review = reviewRecovery(window, archive.path());
         QVERIFY(review);
@@ -294,7 +349,7 @@ private slots:
         QFETCH(bool, close_storage);
         QTemporaryDir vault, archive;
         const auto note = vault.filePath(QStringLiteral("note.md"));
-        const auto recovery = vault.filePath(QStringLiteral(".kb/recovery"));
+        const auto recovery = vault.filePath(QStringLiteral(".lotus/recovery"));
         QVERIFY(writeFile(note, "original"));
         ui::MainWindow window(vault.path());
         QVERIFY(replaceWithRecovery(vault.path(), "current"));
@@ -348,7 +403,7 @@ private slots:
         auto *review = reviewRecovery(window, archive.path());
         QVERIFY(review);
         QVERIFY(replaceWithRecovery(vault.path(), "later replacement"));
-        const auto recovery = vault.filePath(QStringLiteral(".kb/recovery"));
+        const auto recovery = vault.filePath(QStringLiteral(".lotus/recovery"));
         const auto after_write = recoveryFiles(recovery);
         auto *approve = review->findChild<QPushButton *>(QStringLiteral("archiveRecoveryButton"));
         QVERIFY(approve);
@@ -367,7 +422,7 @@ private slots:
         QVERIFY(writeFile(vault.filePath(QStringLiteral("note.md")), "original"));
         ui::MainWindow window(vault.path());
         QVERIFY(replaceWithRecovery(vault.path(), "current"));
-        const auto recovery = vault.filePath(QStringLiteral(".kb/recovery"));
+        const auto recovery = vault.filePath(QStringLiteral(".lotus/recovery"));
         const auto before = recoveryFiles(recovery);
         auto *action = window.findChild<QAction *>(QStringLiteral("recoveryStorageAction"));
         QVERIFY(action);
@@ -397,8 +452,8 @@ private slots:
         ui::MainWindow window(first.path());
         QVERIFY(replaceWithRecovery(first.path(), "first current"));
         QVERIFY(replaceWithRecovery(second.path(), "second current"));
-        const auto first_recovery = first.filePath(QStringLiteral(".kb/recovery"));
-        const auto second_recovery = second.filePath(QStringLiteral(".kb/recovery"));
+        const auto first_recovery = first.filePath(QStringLiteral(".lotus/recovery"));
+        const auto second_recovery = second.filePath(QStringLiteral(".lotus/recovery"));
         const auto first_before = recoveryFiles(first_recovery), second_before = recoveryFiles(second_recovery);
         auto *review = reviewRecovery(window, archive.path());
         QVERIFY(review);
@@ -419,20 +474,20 @@ private slots:
 
     void metadataSymlinksNeverEscapeVault_data() {
         QTest::addColumn<QString>("entry");
-        for (const auto &entry : {QStringLiteral(".kb"), QStringLiteral(".kb/index.db"),
-                QStringLiteral(".kb/index.db-wal"), QStringLiteral(".kb/index.db-shm"),
-                QStringLiteral(".kb/index.db-journal"), QStringLiteral(".kb/sync_queue.sqlite"),
-                QStringLiteral(".kb/sync_queue.sqlite-wal"), QStringLiteral(".kb/sync_queue.sqlite-shm"),
-                QStringLiteral(".kb/sync_queue.sqlite-journal")})
+        for (const auto &entry : {QStringLiteral(".lotus"), QStringLiteral(".lotus/index.db"),
+                QStringLiteral(".lotus/index.db-wal"), QStringLiteral(".lotus/index.db-shm"),
+                QStringLiteral(".lotus/index.db-journal"), QStringLiteral(".lotus/sync_queue.sqlite"),
+                QStringLiteral(".lotus/sync_queue.sqlite-wal"), QStringLiteral(".lotus/sync_queue.sqlite-shm"),
+                QStringLiteral(".lotus/sync_queue.sqlite-journal")})
             QTest::newRow(qPrintable(entry)) << entry;
     }
     void metadataSymlinksNeverEscapeVault() {
         QFETCH(QString, entry);
         QTemporaryDir root, outside;
-        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral(".kb"))));
+        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral(".lotus"))));
         const auto target = outside.filePath(QStringLiteral("untouched"));
         const QByteArray original("outside data must survive");
-        if (entry == QStringLiteral(".kb")) {
+        if (entry == QStringLiteral(".lotus")) {
             QVERIFY(QDir(root.filePath(entry)).removeRecursively());
             QVERIFY(QFile::link(outside.path(), root.filePath(entry)));
         } else {
@@ -447,7 +502,7 @@ private slots:
         ui::MainWindow window;
         QVERIFY(!window.openVault(root.path()));
         QVERIFY(!window.changeQueue().isOpen());
-        if (entry == QStringLiteral(".kb"))
+        if (entry == QStringLiteral(".lotus"))
             QVERIFY(QDir(outside.path()).entryList(QDir::Files).isEmpty());
         else {
             QCOMPARE(readFile(target), previous);
@@ -461,7 +516,7 @@ private slots:
         const auto path = root.filePath(QStringLiteral("linked.db"));
         QVERIFY(::link(QFile::encodeName(target).constData(), QFile::encodeName(path).constData()) == 0);
         const auto original = readFile(target);
-        kb_sync::ChangeQueue queue;
+        lotus_sync::ChangeQueue queue;
         indexer::Database index;
         QVERIFY(!queue.open(path));
         QVERIFY(!index.open(path));
@@ -490,7 +545,7 @@ private slots:
         swapTarget = QFile::encodeName(target);
         swapTrigger = QByteArray("local.db-journal");
         if (queue) {
-            kb_sync::ChangeQueue storage;
+            lotus_sync::ChangeQueue storage;
             QVERIFY(!storage.open(database));
         } else {
             indexer::Database storage;
@@ -502,8 +557,8 @@ private slots:
     }
     void lateConfigSymlinkCannotSupplyCredentials() {
         QTemporaryDir root, outside;
-        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral(".kb"))));
-        const auto config = root.filePath(QStringLiteral(".kb/sync_config.json"));
+        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral(".lotus"))));
+        const auto config = root.filePath(QStringLiteral(".lotus/sync_config.json"));
         const auto target = outside.filePath(QStringLiteral("config.json"));
         QVERIFY(writeFile(config, "{}"));
         const auto original = QJsonDocument(QJsonObject{
@@ -524,14 +579,14 @@ private slots:
     }
     void linkedSyncConfigNeverSuppliesCredentials() {
         QTemporaryDir root, outside;
-        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral(".kb"))));
+        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral(".lotus"))));
         const auto target = outside.filePath(QStringLiteral("config.json"));
         const auto original = QJsonDocument(QJsonObject{
             {QStringLiteral("server_url"), QStringLiteral("http://127.0.0.1:1")},
             {QStringLiteral("server_vault_id"), QStringLiteral("7acfd816-e42d-4ad2-a304-08f6b083de55")},
             {QStringLiteral("auth_token"), QStringLiteral("outside-secret")}}).toJson();
         QVERIFY(writeFile(target, original));
-        const auto linked = root.filePath(QStringLiteral(".kb/sync_config.json"));
+        const auto linked = root.filePath(QStringLiteral(".lotus/sync_config.json"));
         QVERIFY(QFile::link(target, linked));
         ui::MainWindow window(root.path());
         QTest::qWait(150);
@@ -594,7 +649,7 @@ private slots:
         ui::MainWindow window(dir.path());
         QVERIFY(window.openFile(path));
         const QString id = window.changeQueue().getLocalDocumentId(QStringLiteral("note.md"));
-        auto remote = kb_sync::SynchronizedDocument::create(903);
+        auto remote = lotus_sync::SynchronizedDocument::create(903);
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", remotePosition, "X");
@@ -605,13 +660,13 @@ private slots:
         cursor.insertText(inserted);
         QCOMPARE(storedText(window.changeQueue(), id), window.editor()->toPlainText());
 
-        auto merged = kb_sync::SynchronizedDocument::create(904);
+        auto merged = lotus_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
-        auto transport = std::make_shared<kb_sync::MockSyncTransport>();
+        auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
         transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
-        kb_sync::SyncEngine engine(window.changeQueue(), transport);
+        lotus_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, merged));
         const int pending = window.changeQueue().pendingCount();
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
@@ -621,7 +676,7 @@ private slots:
         QVERIFY(window.editor()->document()->isModified());
         QCOMPARE(readFile(path), base.toUtf8());
 
-        auto peer = kb_sync::SynchronizedDocument::create(905);
+        auto peer = lotus_sync::SynchronizedDocument::create(905);
         peer.applyUpdate({baseline.begin(), baseline.end()});
         for (const auto &change : window.changeQueue().peekPending(100)) {
             peer.applyUpdate({change.delta_blob.begin(), change.delta_blob.end()});
@@ -639,19 +694,19 @@ private slots:
         ui::MainWindow window(dir.path());
         QVERIFY(window.openFile(path));
         const QString id = window.changeQueue().getLocalDocumentId(QStringLiteral("note.md"));
-        auto remote = kb_sync::SynchronizedDocument::create(903);
+        auto remote = lotus_sync::SynchronizedDocument::create(903);
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", 4, " remote");
         QVERIFY(writeFile(path, "external base"));
         QVERIFY(window.editor()->reloadFromDisk());
-        auto merged = kb_sync::SynchronizedDocument::create(904);
+        auto merged = lotus_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
-        auto transport = std::make_shared<kb_sync::MockSyncTransport>();
+        auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
         transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
-        kb_sync::SyncEngine engine(window.changeQueue(), transport);
+        lotus_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, merged));
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
         QCOMPARE(window.editor()->toPlainText(), QStringLiteral("external base remote"));
@@ -677,7 +732,7 @@ private slots:
         window.editor()->redo();
         QCOMPARE(window.editor()->toPlainText(), QString::fromUtf8("я🚀\n\nя"));
         QCOMPARE(storedText(window.changeQueue(), id), window.editor()->toPlainText());
-        auto peer = kb_sync::SynchronizedDocument::create(906);
+        auto peer = lotus_sync::SynchronizedDocument::create(906);
         for (const auto &change : window.changeQueue().peekPending(100)) {
             peer.applyUpdate({change.delta_blob.begin(), change.delta_blob.end()});
         }
@@ -726,19 +781,19 @@ private slots:
         QVERIFY(window.openFile(path));
         const QString id = window.changeQueue().getLocalDocumentId(QStringLiteral("note.md"));
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto remote = kb_sync::SynchronizedDocument::create(903);
+        auto remote = lotus_sync::SynchronizedDocument::create(903);
         remote.applyUpdate(std::vector<uint8_t>(baseline.begin(), baseline.end()));
         remote.insertText("default", 0, "Remote ");
         auto cursor = window.editor()->textCursor();
         cursor.movePosition(QTextCursor::End);
         cursor.insertText(QString::fromUtf8(" локально 🚀"));
-        auto transport = std::make_shared<kb_sync::MockSyncTransport>();
+        auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
         transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
-        auto persisted = kb_sync::SynchronizedDocument::create(904);
+        auto persisted = lotus_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         persisted.applyUpdate(std::vector<uint8_t>(local.begin(), local.end()));
-        kb_sync::SyncEngine engine(window.changeQueue(), transport);
+        lotus_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, persisted));
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
         QCOMPARE(window.editor()->toPlainText(), QString::fromUtf8("Remote Основа 😀 локально 🚀"));
@@ -832,7 +887,7 @@ private slots:
         ui::MainWindow window(dir.path());
         QVERIFY(window.openFile(path));
         const QString id = window.changeQueue().getLocalDocumentId(QStringLiteral("note.md"));
-        const QString database = dir.filePath(QStringLiteral(".kb/sync_queue.sqlite"));
+        const QString database = dir.filePath(QStringLiteral(".lotus/sync_queue.sqlite"));
         const auto before = window.changeQueue().getDocumentSnapshot(id);
         const int pending = window.changeQueue().pendingCount();
         for (const auto &statement : setup) QVERIFY(executeSql(database, statement));
@@ -850,7 +905,7 @@ private slots:
         QCOMPARE(storedText(window.changeQueue(), id), window.editor()->toPlainText());
         QCOMPARE(readFile(path), window.editor()->toPlainText().toUtf8());
         QCOMPARE(window.changeQueue().pendingCount(), pending + 1);
-        auto peer = kb_sync::SynchronizedDocument::create(907);
+        auto peer = lotus_sync::SynchronizedDocument::create(907);
         for (const auto &change : window.changeQueue().peekPending(100)) {
             peer.applyUpdate({change.delta_blob.begin(), change.delta_blob.end()});
         }
@@ -952,7 +1007,7 @@ private slots:
         QVERIFY(window.openFile(dir.filePath(before)));
         const QString id = window.changeQueue().getLocalDocumentId(before);
         const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-        auto remote = kb_sync::SynchronizedDocument::create(90333);
+        auto remote = lotus_sync::SynchronizedDocument::create(90333);
         remote.applyUpdate({baseline.begin(), baseline.end()});
         remote.insertText("default", 0, "remote ");
         auto cursor = window.editor()->textCursor();
@@ -976,7 +1031,7 @@ private slots:
             QCOMPARE(after_pending.at(i).document_id, id);
             QCOMPARE(after_pending.at(i).delta_blob, pending.at(i).delta_blob);
         }
-        auto merged = kb_sync::SynchronizedDocument::create();
+        auto merged = lotus_sync::SynchronizedDocument::create();
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
         merged.applyUpdate(remote.encodeUpdate());
@@ -997,12 +1052,12 @@ private slots:
         QCOMPARE(readFile(dir.filePath("edit.md")), QByteArray("[[02-rename-m22e]] [note](02-rename-m22e.md#heading)\n"));
         QCOMPARE(storedText(window.changeQueue(), reference_id), QStringLiteral("[[02-rename-m22e]] [note](02-rename-m22e.md#heading)\n"));
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(".kb/index.db")));
+        QVERIFY(index.open(dir.filePath(".lotus/index.db")));
         QVERIFY(index.getBacklinks("02-rename-m22e").contains("edit.md"));
         QVERIFY(index.getBacklinks("02-rename-me").isEmpty());
         QVERIFY(window.openFile(dir.filePath("edit.md")));
         QVERIFY(QMetaObject::invokeMethod(&window, "onPreviewLinkClicked", Qt::DirectConnection,
-                                         Q_ARG(QUrl, QUrl("kb://02-rename-m22e"))));
+                                         Q_ARG(QUrl, QUrl("lotus-note://02-rename-m22e"))));
         QCOMPARE(window.editor()->filePath(), dir.filePath("02-rename-m22e.md"));
     }
 
@@ -1014,7 +1069,7 @@ private slots:
         QVERIFY(writeFile(target, "case-sensitive target"));
         QVERIFY(writeFile(dir.filePath("notes/source.md"), "[note](../Folder/CaSe%20%23name.md)"));
         ui::MainWindow window(dir.path());
-        for (const auto &url : {QUrl("../Folder/CaSe%20%23name.md"), QUrl("kb:///Folder%2FCaSe%20%23name")}) {
+        for (const auto &url : {QUrl("../Folder/CaSe%20%23name.md"), QUrl("lotus-note:///Folder%2FCaSe%20%23name")}) {
             QVERIFY(window.openFile(dir.filePath("notes/source.md")));
             QVERIFY(QMetaObject::invokeMethod(&window, "onPreviewLinkClicked", Qt::DirectConnection, Q_ARG(QUrl, url)));
             QCOMPARE(window.editor()->filePath(), target);
@@ -1043,7 +1098,7 @@ private slots:
         const auto openLink = [&](const QUrl &url) {
             return QMetaObject::invokeMethod(&window, "onPreviewLinkClicked", Qt::DirectConnection, Q_ARG(QUrl, url));
         };
-        const QUrl heading = QUrl::fromEncoded(QByteArray("kb:///2.3#") + QUrl::toPercentEncoding(QString::fromUtf8("Раздел")));
+        const QUrl heading = QUrl::fromEncoded(QByteArray("lotus-note:///2.3#") + QUrl::toPercentEncoding(QString::fromUtf8("Раздел")));
         const auto headingStart = target.indexOf(QString::fromUtf8("Раздел"));
         const auto blockStart = target.indexOf(QStringLiteral("Block content."));
         const int pending = window.changeQueue().pendingCount();
@@ -1060,7 +1115,7 @@ private slots:
         QCOMPARE(window.editor()->filePath(), targetPath);
         QCOMPARE(window.editor()->textCursor().position(), headingStart);
         QVERIFY(window.editor()->verticalScrollBar()->value() > 0);
-        QVERIFY(openLink(QUrl("kb:///#%5Esample")));
+        QVERIFY(openLink(QUrl("lotus-note:///#%5Esample")));
         QCOMPARE(window.editor()->textCursor().position(), blockStart);
 
         triggerMode("readingModeAction");
@@ -1091,7 +1146,7 @@ private slots:
         QVERIFY(live);
         QCOMPARE(live->sourcePosition(), headingStart);
         QVERIFY(live->verticalScrollBar()->value() > 0);
-        QVERIFY(openLink(QUrl("kb:///#Repeated")));
+        QVERIFY(openLink(QUrl("lotus-note:///#Repeated")));
         QVERIFY(window.statusBar()->currentMessage().contains("Ambiguous"));
         QCOMPARE(live->sourcePosition(), headingStart);
         QVERIFY(openLink(QUrl("#missing")));
@@ -1142,7 +1197,7 @@ private slots:
             QVERIFY(QFile::link(outside.path(), dir.filePath(QStringLiteral("linked"))));
             destination = QStringLiteral("linked/new.md");
         } else if (kind == QStringLiteral("traversal")) destination = QStringLiteral("../escape.md");
-        else destination = QStringLiteral(".kb/secret.md");
+        else destination = QStringLiteral(".lotus/secret.md");
         ui::MainWindow window(dir.path());
         QVERIFY(window.openFile(dir.filePath(before)));
         const QString id = window.changeQueue().getLocalDocumentId(before);
@@ -1408,7 +1463,7 @@ private slots:
         QVERIFY(writeFile(dir.filePath(first), "first"));
         QVERIFY(writeFile(dir.filePath(second), "second"));
         QString first_id, second_id;
-        QList<kb_sync::QueuedChange> original_changes;
+        QList<lotus_sync::QueuedChange> original_changes;
         {
             ui::MainWindow window(dir.path());
             QVERIFY(window.openFile(dir.filePath(first)));
@@ -1423,7 +1478,7 @@ private slots:
             // Reproduce a second durable intent published before either metadata commit recovered.
             QVERIFY(window.changeQueue().stageDocumentMove(second_id, second, second_target));
             const auto moved = core::AtomicFile::movePreserving(dir.filePath(second), dir.filePath(second_target),
-                dir.path(), dir.filePath(QStringLiteral(".kb/recovery")));
+                dir.path(), dir.filePath(QStringLiteral(".lotus/recovery")));
             QVERIFY2(moved.success, qPrintable(moved.error_message));
             QVERIFY(!window.changeQueue().completeDocumentMove(second_id, second_target));
             QCOMPARE(window.changeQueue().pendingDocumentMoves().size(), 2);
@@ -1579,7 +1634,7 @@ private slots:
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("7acfd816-e42d-4ad2-a304-08f6b083de55"), 1));
         window.configureSync(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(stalled.serverPort())),
                              QStringLiteral("secret-token"), QStringLiteral("7acfd816-e42d-4ad2-a304-08f6b083de55"));
-        const auto config = QJsonDocument::fromJson(readFile(first.filePath(QStringLiteral(".kb/sync_config.json")))).object();
+        const auto config = QJsonDocument::fromJson(readFile(first.filePath(QStringLiteral(".lotus/sync_config.json")))).object();
         QVERIFY(!config.contains(QStringLiteral("auth_token")));
         window.triggerSync();
         const auto status = [&] {
@@ -1627,7 +1682,7 @@ private slots:
         QVERIFY(window.editor()->toPlainText().isEmpty());
         QVERIFY(window.syncWorker() == nullptr);
         QVERIFY(window.changeQueue().allDocumentMappings().isEmpty());
-        QVERIFY(!QFile::exists(second.filePath(QStringLiteral(".kb/sync_config.json"))));
+        QVERIFY(!QFile::exists(second.filePath(QStringLiteral(".lotus/sync_config.json"))));
     }
 };
 

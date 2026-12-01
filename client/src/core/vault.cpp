@@ -27,6 +27,50 @@ void Vault::close() {
     m_root_path.clear();
 }
 
+bool Vault::checkLegacyMetadata(QString *error_message) const {
+    error_message->clear();
+    if (m_root_path.isEmpty()) {
+        *error_message = QStringLiteral("Cannot inspect a closed vault");
+        return false;
+    }
+    for (const auto &part : m_root_path.split('/', Qt::SkipEmptyParts)) {
+        const auto folded = part.toCaseFolded();
+        if (folded == u".kb" || folded == u".lotus" || folded == u".obsidian") {
+            *error_message = QStringLiteral("A metadata directory cannot be opened as a Lotus vault");
+            return false;
+        }
+    }
+    struct Descriptor {
+        int fd;
+        ~Descriptor() { if (fd >= 0) ::close(fd); }
+    } directory{::open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
+    const auto fail = [&] {
+        *error_message = QStringLiteral("Cannot safely inspect legacy vault metadata: ")
+            + QString::fromLocal8Bit(std::strerror(errno));
+        return false;
+    };
+    if (m_root_path.isEmpty()) { *error_message = QStringLiteral("The vault is closed."); return false; }
+    if (directory.fd < 0) return fail();
+    for (const auto &part : m_root_path.split(u'/', Qt::SkipEmptyParts)) {
+        const auto name = QFile::encodeName(part);
+        const int next = ::openat(directory.fd, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) return fail();
+        const int old = directory.fd;
+        directory.fd = next;
+        if (::close(old) != 0) return fail();
+    }
+    struct stat status{};
+    if (::fstatat(directory.fd, ".kb", &status, AT_SYMLINK_NOFOLLOW) == 0) {
+        *error_message = QStringLiteral("This folder contains legacy .kb data. Save or export pending edits "
+            "with the previous application and prepare a clean folder for Lotus. Legacy data was left unchanged.");
+        return false;
+    }
+    if (errno != ENOENT) return fail();
+    const int fd = directory.fd;
+    directory.fd = -1;
+    return ::close(fd) == 0 || fail();
+}
+
 QString Vault::name() const {
     if (m_root_path.isEmpty()) return QString();
     return QFileInfo(m_root_path).fileName();
@@ -70,7 +114,8 @@ bool Vault::resolvePath(const QString &relative_path, QString *absolute_path,
         if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String("..")) {
             return reject(QStringLiteral("Path traversal is not allowed"));
         }
-        if (part == QLatin1String(".kb") || part == QLatin1String(".obsidian")) {
+        const auto folded = part.toCaseFolded();
+        if (folded == QLatin1String(".lotus") || folded == QLatin1String(".kb") || folded == QLatin1String(".obsidian")) {
             return reject(QStringLiteral("Vault metadata is not a document path"));
         }
         QString actual = part;
@@ -231,7 +276,7 @@ QStringList Vault::scanMarkdownFiles() const {
 
     while (it.hasNext()) {
         QString abs_path = it.next();
-        if (abs_path.contains(QStringLiteral("/.kb/")) || abs_path.contains(QStringLiteral("/.obsidian/"))) {
+        if (abs_path.contains(QStringLiteral("/.lotus/")) || abs_path.contains(QStringLiteral("/.kb/")) || abs_path.contains(QStringLiteral("/.obsidian/"))) {
             continue;
         }
         const QString relative = relativePath(abs_path);

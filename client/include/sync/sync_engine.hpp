@@ -12,7 +12,7 @@
 #include <mutex>
 #include <set>
 
-namespace kb_sync {
+namespace lotus_sync {
 
 struct DeltaRecord {
     int64_t delta_id{0};
@@ -231,4 +231,4 @@ private:
     mutable std::mutex m_state_mutex;
 };
 
-} // namespace kb_sync
+} // namespace lotus_sync

@@ -954,20 +954,20 @@ void registerGeoGebraUrlScheme() {
 }
 
 QString geoGebraBundleInstallPath() {
-    const auto env = qEnvironmentVariable("LOCALFIRSTKB_GEOGEBRA_DIR");
+    const auto env = qEnvironmentVariable("LOTUS_GEOGEBRA_DIR");
     if (!env.isEmpty()) return env;
     const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (!base.isEmpty()) return QDir(base).filePath(QStringLiteral("LocalFirstKB/geogebra"));
-    return QDir::home().filePath(QStringLiteral(".local/share/LocalFirstKB/geogebra"));
+    if (!base.isEmpty()) return QDir(base).filePath(QStringLiteral("Lotus/geogebra"));
+    return QDir::home().filePath(QStringLiteral(".local/share/Lotus/geogebra"));
 }
 
 QString findGeoGebraBundleRoot() {
     QStringList candidates;
-    const auto env = qEnvironmentVariable("LOCALFIRSTKB_GEOGEBRA_DIR");
+    const auto env = qEnvironmentVariable("LOTUS_GEOGEBRA_DIR");
     if (!env.isEmpty()) candidates.append(env);
     const auto genericData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (!genericData.isEmpty()) candidates.append(QDir(genericData).filePath(QStringLiteral("LocalFirstKB/geogebra")));
-    candidates.append(QDir::home().filePath(QStringLiteral(".local/share/LocalFirstKB/geogebra")));
+    if (!genericData.isEmpty()) candidates.append(QDir(genericData).filePath(QStringLiteral("Lotus/geogebra")));
+    candidates.append(QDir::home().filePath(QStringLiteral(".local/share/Lotus/geogebra")));
     if (QCoreApplication::instance()) {
         candidates.append(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("geogebra")));
     }

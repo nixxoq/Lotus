@@ -1,6 +1,6 @@
 include(FetchContent)
 
-function(localfirstkb_add_math_text)
+function(lotus_add_math_text)
     set(QT_VERSION_MAJOR 6)
     set(BUILD_SHARED_LIBS ON)
     set(JKQtPlotter_BUILD_LIB_JKQTMATH OFF)
@@ -22,4 +22,4 @@ function(localfirstkb_add_math_text)
     FetchContent_MakeAvailable(JKQtPlotter)
 endfunction()
 
-localfirstkb_add_math_text()
+lotus_add_math_text()

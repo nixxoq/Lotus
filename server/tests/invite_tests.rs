@@ -1,10 +1,10 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use http_body_util::BodyExt;
-use kb_server::api::models::{AuthResponse, VaultResponse};
-use kb_server::api::{AppState, create_router};
-use kb_server::config::ServerConfig;
-use kb_server::db::Database;
+use lotus_server::api::models::{AuthResponse, VaultResponse};
+use lotus_server::api::{AppState, create_router};
+use lotus_server::config::ServerConfig;
+use lotus_server::db::Database;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -450,7 +450,7 @@ async fn browser_handoff_has_no_credentials_or_third_party_resources() {
             .unwrap()
             .contains("default-src 'none'")
     );
-    assert!(html.contains("Open LocalFirstKB") && html.contains("Copy invite link"));
+    assert!(html.contains("Open Lotus") && html.contains("Copy invite link"));
     assert!(!html.contains("not-reflected"));
     let (status, headers, script) = request(&f.app, "GET", "/join.js", None, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
@@ -458,6 +458,6 @@ async fn browser_handoff_has_no_credentials_or_third_party_resources() {
         headers[header::CONTENT_TYPE],
         "text/javascript; charset=utf-8"
     );
-    assert!(script.contains("localfirstkb://join?server=") && script.contains("location.hash"));
+    assert!(script.contains("lotus://join?server=") && script.contains("location.hash"));
     assert!(!script.contains("fetch("));
 }

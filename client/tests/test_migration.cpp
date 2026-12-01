@@ -90,8 +90,8 @@ void TestMigration::testNonDestructiveMigration() {
     QCOMPARE(report.hotkeys_imported, 3);
     QVERIFY(report.warnings.isEmpty());
 
-    // Check .kb/settings.json was created and has proper content
-    QString settings_path = vault + QStringLiteral("/.kb/settings.json");
+    // Check .lotus/settings.json was created and has proper content
+    QString settings_path = vault + QStringLiteral("/.lotus/settings.json");
     QVERIFY(QFile::exists(settings_path));
 
     QFile sf(settings_path);
@@ -143,8 +143,8 @@ void TestMigration::testPartialAndCorruptConfigs() {
     QVERIFY(report.success);
     QVERIFY(!report.warnings.isEmpty());
 
-    // Target .kb/settings.json should still be valid JSON
-    QString settings_path = vault + QStringLiteral("/.kb/settings.json");
+    // Target .lotus/settings.json should still be valid JSON
+    QString settings_path = vault + QStringLiteral("/.lotus/settings.json");
     QVERIFY(QFile::exists(settings_path));
 }
 

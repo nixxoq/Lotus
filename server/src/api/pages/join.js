@@ -15,7 +15,7 @@ if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
     copy.disabled = false;
 
     open.addEventListener('click', () => {
-        location.assign('localfirstkb://join?server=' + encodeURIComponent(origin) + '#' + token);
+        location.assign('lotus://join?server=' + encodeURIComponent(origin) + '#' + token);
     });
     copy.addEventListener('click', async () => {
         try {

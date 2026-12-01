@@ -174,7 +174,7 @@ std::shared_ptr<MainWindow::DocumentSession> MainWindow::createDocumentSession()
 void MainWindow::setupUi() {
     resize(1440, 900);
     setMinimumSize(720, 480);
-    setWindowTitle(QStringLiteral("LocalFirstKB"));
+    setWindowTitle(QStringLiteral("Lotus"));
     applyWorkspaceTheme(this);
     auto *shell = new QWidget(this);
     auto *shellLayout = new QHBoxLayout(shell);
@@ -512,7 +512,7 @@ MainWindow::WorkspaceView *MainWindow::addDocumentView(const std::shared_ptr<Doc
         [this, view](QMimeData *data, const QUrl &url, const QSize &size) {
             QString relative;
             if (url.isLocalFile()) relative = m_vault.relativePath(url.toLocalFile());
-            else if (url.scheme() == u"kb") {
+            else if (url.scheme() == u"lotus-note") {
                 relative = url.path(QUrl::FullyDecoded);
                 while (relative.startsWith(u'/')) relative.remove(0, 1);
             } else if (url.isRelative()) relative = QDir(QFileInfo(view->editor->filePath()).path()).relativeFilePath(
@@ -628,7 +628,7 @@ bool MainWindow::applySessionEdit(const std::shared_ptr<DocumentSession> &sessio
     try {
         if (QString::fromStdString(session->replica->getText()) != session->owner->toPlainText()) return false;
         QList<QByteArray> bytes;
-        std::vector<CoreEngineTextEdit> operations;
+        std::vector<LotusCoreTextEdit> operations;
         bytes.reserve(edit.edits.size());
         operations.reserve(edit.edits.size());
         for (const auto &part : edit.edits) {
@@ -815,7 +815,7 @@ void MainWindow::refreshWorkspace() {
     if (auto *action = findChild<QAction *>("readingModeAction")) action->setChecked(m_active_view && m_active_view->mode == 2);
     if (auto *action = findChild<QAction *>("livePreviewModeAction")) action->setChecked(m_active_view && m_active_view->mode == 3);
     if (m_active_view) {
-        setWindowTitle(QStringLiteral("%1 — %2 · LocalFirstKB").arg(QFileInfo(relative).completeBaseName(), m_vault.name()));
+        setWindowTitle(QStringLiteral("%1 — %2 · Lotus").arg(QFileInfo(relative).completeBaseName(), m_vault.name()));
         if (!session->warning.isEmpty()) { m_warning_banner->setText(session->warning); m_warning_banner->show(); }
         else if (!session->failed && m_projection_error.isEmpty()) m_warning_banner->hide();
         onCursorPositionChanged();
@@ -1036,7 +1036,7 @@ void MainWindow::createNoteWithName(const QString &name) {
     if (!markdownPath(relative)) relative += QStringLiteral(".md");
     QString path, error;
     if (!m_vault.resolvePath(relative, &path, &error)) { onSyncFailed(error); return; }
-    const auto result = core::AtomicFile::writeAtomicPreserving(path, {}, m_vault.rootPath() + QStringLiteral("/.kb/recovery"), {}, false);
+    const auto result = core::AtomicFile::writeAtomicPreserving(path, {}, m_vault.rootPath() + QStringLiteral("/.lotus/recovery"), {}, false);
     if (!result.success) { onSyncFailed(result.error_message); return; }
     if (openFile(path) && m_active_view) { m_active_view->pinned = true; focusView(m_active_view); }
 }
@@ -1080,7 +1080,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
                 && !group->property("dragKey").toString().isEmpty()) {
                 auto *drag = new QDrag(group);
                 auto *mime = new QMimeData;
-                mime->setData("application/x-localfirstkb-tab", group->property("dragKey").toString().toUtf8());
+                mime->setData("application/x-lotus-tab", group->property("dragKey").toString().toUtf8());
                 drag->setMimeData(mime);
                 drag->exec(Qt::MoveAction);
                 group->setProperty("dragKey", QString());
@@ -1088,11 +1088,11 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
             }
         } else if (event->type() == QEvent::DragEnter) {
             auto *drag = static_cast<QDragEnterEvent *>(event);
-            const auto key = QString::fromUtf8(drag->mimeData()->data("application/x-localfirstkb-tab"));
+            const auto key = QString::fromUtf8(drag->mimeData()->data("application/x-lotus-tab"));
             for (auto *view : m_views) if (view->key == key) { drag->acceptProposedAction(); return true; }
         } else if (event->type() == QEvent::Drop) {
             auto *drop = static_cast<QDropEvent *>(event);
-            const auto key = QString::fromUtf8(drop->mimeData()->data("application/x-localfirstkb-tab"));
+            const auto key = QString::fromUtf8(drop->mimeData()->data("application/x-lotus-tab"));
             for (auto *view : m_views) if (view->key == key) {
                 activateView(view); moveCurrentTab(m_groups.indexOf(group)); drop->acceptProposedAction(); return true;
             }
@@ -1128,7 +1128,7 @@ void MainWindow::saveWorkspace() {
     const QJsonObject object{{"version", 1}, {"layout", serializeLayout(m_group_root)}, {"panels", sizes},
         {"recentNotes", QJsonArray::fromStringList(m_recent_note_ids)},
         {"sidebar", !m_sidebar->isHidden()}, {"inspector", !m_inspector->isHidden()}, {"sidebarPage", m_sidebar_stack->currentIndex()}};
-    const auto result = core::AtomicFile::writeAtomic(m_vault.rootPath() + QStringLiteral("/.kb/workspace.json"), QJsonDocument(object).toJson(QJsonDocument::Compact));
+    const auto result = core::AtomicFile::writeAtomic(m_vault.rootPath() + QStringLiteral("/.lotus/workspace.json"), QJsonDocument(object).toJson(QJsonDocument::Compact));
     if (!result.success) m_status_label->setText(QStringLiteral("Workspace layout could not be saved: ") + result.error_message);
 }
 QWidget *MainWindow::restoreLayout(const QJsonObject &object, int depth, int &views) {
@@ -1191,7 +1191,7 @@ QWidget *MainWindow::restoreLayout(const QJsonObject &object, int depth, int &vi
 void MainWindow::restoreWorkspace() {
     QByteArray bytes;
     QString error;
-    if (!core::AtomicFile::readMetadata(m_vault.rootPath() + QStringLiteral("/.kb/workspace.json"), &bytes, &error)) {
+    if (!core::AtomicFile::readMetadata(m_vault.rootPath() + QStringLiteral("/.lotus/workspace.json"), &bytes, &error)) {
         m_status_label->setText(QStringLiteral("Workspace layout could not be read: ") + error);
         return;
     }

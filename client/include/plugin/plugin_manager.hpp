@@ -6,7 +6,7 @@
 #include <QLibrary>
 #include <functional>
 #include <memory>
-#include "plugin/kb_plugin_api.h"
+#include "plugin/lotus_plugin_api.h"
 
 namespace plugin {
 
@@ -64,11 +64,11 @@ private:
     static int hostRegisterCommand(void *host_ctx,
                                    const char *command_id,
                                    const char *title,
-                                   kb_command_callback_t callback,
+                                   lotus_command_callback_t callback,
                                    void *user_data);
     static void hostLogMessage(void *host_ctx, int level, const char *message);
 
-    kb_host_api_t m_host_api;
+    lotus_host_api_t m_host_api;
 
     QString m_vault_root;
     QString m_active_note_path;

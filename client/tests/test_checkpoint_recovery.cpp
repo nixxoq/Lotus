@@ -52,16 +52,16 @@ static QByteArray bytes(const std::vector<uint8_t> &data) {
 
 static bool receive(ui::MainWindow &window, const QString &id, const QString &text, bool corrupt = false) {
     const auto baseline = window.changeQueue().getDocumentSnapshot(id);
-    auto remote = kb_sync::SynchronizedDocument::create(230);
+    auto remote = lotus_sync::SynchronizedDocument::create(230);
     remote.applyUpdate({baseline.begin(), baseline.end()});
     const auto delta = remote.replaceText(text.toStdString());
-    auto transport = std::make_shared<kb_sync::MockSyncTransport>();
+    auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
     if (!window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1)) return false;
     transport->addRemoteDelta(id, remote.clientId(), 1, bytes(delta));
     if (corrupt) transport->addRemoteDelta(id, remote.clientId(), 2, QByteArray("invalid CRDT update"));
-    auto target = kb_sync::SynchronizedDocument::create(231);
+    auto target = lotus_sync::SynchronizedDocument::create(231);
     target.applyUpdate({baseline.begin(), baseline.end()});
-    kb_sync::SyncEngine engine(window.changeQueue(), transport);
+    lotus_sync::SyncEngine engine(window.changeQueue(), transport);
     int applied = 0;
     const bool success = engine.pullAndApplyRemoteDeltas(id, target, &applied);
     return success == !corrupt && applied == 1;
@@ -94,15 +94,15 @@ private slots:
         QVERIFY(recovered.waitForFinished(10000));
         QCOMPARE(recovered.exitStatus(), QProcess::NormalExit);
         QCOMPARE(recovered.exitCode(), 0);
-        kb_sync::ChangeQueue queue;
-        QVERIFY(queue.open(directory.filePath(".kb/sync_queue.sqlite")));
+        lotus_sync::ChangeQueue queue;
+        QVERIFY(queue.open(directory.filePath(".lotus/sync_queue.sqlite")));
         QCOMPARE(queue.documents().size(), 1);
         QCOMPARE(queue.getLocalDocumentId("new.md"), id);
         QVERIFY(queue.pendingDocumentMoves().isEmpty());
         QVERIFY(!QFile::exists(directory.filePath("old.md")));
         QCOMPARE(readFile(directory.filePath("new.md")), original);
         indexer::Database index;
-        QVERIFY(index.open(directory.filePath(".kb/index.db")));
+        QVERIFY(index.open(directory.filePath(".lotus/index.db")));
         const auto matches = index.search("Metadataneedle");
         QCOMPARE(matches.size(), 1);
         QCOMPARE(matches.front().path, QStringLiteral("new.md"));
@@ -127,12 +127,12 @@ private slots:
         const auto id = window->changeQueue().getLocalDocumentId("old.md");
         QVERIFY(window->editor()->saveFile());
         indexer::Database index;
-        QVERIFY(index.open(directory.filePath(".kb/index.db")));
+        QVERIFY(index.open(directory.filePath(".lotus/index.db")));
         QCOMPARE(index.search("Metadataneedle").size(), 1);
         const auto connection = QStringLiteral("metadata_index_failure");
         {
             auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
-            database.setDatabaseName(directory.filePath(".kb/index.db"));
+            database.setDatabaseName(directory.filePath(".lotus/index.db"));
             QVERIFY(database.open());
             QSqlQuery query(database);
             QVERIFY(query.exec("CREATE TRIGGER fail_index_delete BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'index removal failed'); END"));
@@ -147,7 +147,7 @@ private slots:
             Q_ARG(QString, QStringLiteral("old.md")), Q_ARG(QString, destination), Q_ARG(bool, deleted)));
         {
             auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
-            database.setDatabaseName(directory.filePath(".kb/index.db"));
+            database.setDatabaseName(directory.filePath(".lotus/index.db"));
             QVERIFY(database.open());
             QSqlQuery query(database);
             QVERIFY(query.exec("DROP TRIGGER fail_index_delete"));
@@ -193,7 +193,7 @@ private slots:
         QCOMPARE(window.changeQueue().getDocumentFileHash(id), baseline);
         QCOMPARE(window.changeQueue().getDocumentCursor(id), int64_t(101));
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+        QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
         QVERIFY(index.search(QStringLiteral("Recoveredneedle")).isEmpty());
         if (active) {
             QVERIFY(window.editor()->document()->isModified());
@@ -206,7 +206,7 @@ private slots:
         QCOMPARE(window.changeQueue().getDocumentFileHash(id), QCryptographicHash::hash(readFile(path), QCryptographicHash::Sha256));
         QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
         QCOMPARE(window.changeQueue().pendingCount(), pending);
-        QVERIFY(QDir(dir.filePath(QStringLiteral(".kb/recovery/.pending"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+        QVERIFY(QDir(dir.filePath(QStringLiteral(".lotus/recovery/.pending"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
     }
 
     void restartRestoresFileAndSearch_data() {
@@ -237,15 +237,15 @@ private slots:
         QCOMPARE(reader.exitCode(), 0);
         QCOMPARE(readFile(path), QByteArray::fromHex("efbbbf") + QString::fromUtf8("Recoveredneedle Привет 😀\r\n\r\n").toUtf8());
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+        QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
         QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
         QVERIFY(index.search(QStringLiteral("Oldneedle")).isEmpty());
-        kb_sync::ChangeQueue queue;
-        QVERIFY(queue.open(dir.filePath(QStringLiteral(".kb/sync_queue.sqlite"))));
+        lotus_sync::ChangeQueue queue;
+        QVERIFY(queue.open(dir.filePath(QStringLiteral(".lotus/sync_queue.sqlite"))));
         const auto id = queue.getLocalDocumentId(QStringLiteral("note.md"));
         QCOMPARE(queue.getDocumentCursor(id), int64_t(101));
         QCOMPARE(queue.pendingCount(), 1);
-        const QDir recovery(dir.filePath(QStringLiteral(".kb/recovery")));
+        const QDir recovery(dir.filePath(QStringLiteral(".lotus/recovery")));
         const auto copies = recovery.entryList({QStringLiteral("*.md")}, QDir::Files);
         QCOMPARE(copies.size(), external ? 1 : 0);
         if (external) QCOMPARE(readFile(recovery.filePath(copies.first())), outside);
@@ -275,7 +275,7 @@ private slots:
         QCOMPARE(window.editor()->toPlainText(), QStringLiteral("Active text"));
         QCOMPARE(window.changeQueue().pendingCount(), pending);
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+        QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
         QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
         QVERIFY(index.search(QStringLiteral("Oldneedle")).isEmpty());
     }
@@ -291,7 +291,7 @@ private slots:
         QVERIFY(window.openFile(path));
         QCOMPARE(window.editor()->toPlainText(), QStringLiteral("Recoveredneedle"));
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+        QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
         QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
         QVERIFY(index.search(QStringLiteral("Oldneedle")).isEmpty());
     }
@@ -335,11 +335,11 @@ private slots:
         QVERIFY(metadata.has_value());
         const int pending = window.changeQueue().pendingCount();
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+        QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
         const QString connection = QStringLiteral("recovery-injection");
         {
             auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
-            db.setDatabaseName(failure == "index" ? dir.filePath(QStringLiteral(".kb/index.db")) : window.changeQueue().databasePath());
+            db.setDatabaseName(failure == "index" ? dir.filePath(QStringLiteral(".lotus/index.db")) : window.changeQueue().databasePath());
             QVERIFY(db.open());
             QSqlQuery query(db);
             if (failure == "file") {
@@ -350,7 +350,7 @@ private slots:
                 QVERIFY(query.exec(QStringLiteral("CREATE TRIGGER fail_projection BEFORE UPDATE ON %1 BEGIN SELECT RAISE(ABORT, 'projection failed'); END").arg(QLatin1String(table))));
             }
             core::Vault vault(dir.path());
-            auto result = kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
+            auto result = lotus_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
             QVERIFY(!result.success);
             QVERIFY(!result.error.isEmpty());
             QCOMPARE(window.changeQueue().getDocumentFileHash(id), baseline);
@@ -362,13 +362,13 @@ private slots:
                 QVERIFY(query.exec(QStringLiteral("DROP TRIGGER fail_projection")));
                 QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
             }
-            result = kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
+            result = lotus_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
             QVERIFY2(result.success, qPrintable(result.error));
             QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
             QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
             QCOMPARE(window.changeQueue().pendingCount(), pending);
             QCOMPARE(window.changeQueue().getDocumentFileHash(id), QCryptographicHash::hash(readFile(path), QCryptographicHash::Sha256));
-            QVERIFY(QDir(dir.filePath(QStringLiteral(".kb/recovery"))).entryList({QStringLiteral("*.md")}, QDir::Files).isEmpty());
+            QVERIFY(QDir(dir.filePath(QStringLiteral(".lotus/recovery"))).entryList({QStringLiteral("*.md")}, QDir::Files).isEmpty());
         }
         QSqlDatabase::removeDatabase(connection);
     }
@@ -402,7 +402,7 @@ private slots:
         const QString connection = QStringLiteral("idle-projection-injection");
         {
             auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
-            db.setDatabaseName(failure == "index" ? dir.filePath(QStringLiteral(".kb/index.db")) : window.changeQueue().databasePath());
+            db.setDatabaseName(failure == "index" ? dir.filePath(QStringLiteral(".lotus/index.db")) : window.changeQueue().databasePath());
             QVERIFY(db.open());
             QSqlQuery query(db);
             if (failure == "file") {
@@ -425,7 +425,7 @@ private slots:
             QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
             QCOMPARE(window.changeQueue().getDocumentFileHash(id), QCryptographicHash::hash(readFile(path), QCryptographicHash::Sha256));
             indexer::Database index;
-            QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+            QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
             QCOMPARE(index.search(QStringLiteral("Recoveredneedle")).size(), 1);
             QVERIFY(index.search(QStringLiteral("Oldneedle")).isEmpty());
             QCOMPARE(window.changeQueue().pendingCount(), pending);
@@ -437,7 +437,7 @@ private slots:
                 QVERIFY(label->isHidden() || (!label->text().startsWith(QStringLiteral("Changes are still in the editor:"))
                     && !label->text().startsWith(QStringLiteral("File recovery failed:"))));
             }
-            QVERIFY(QDir(dir.filePath(QStringLiteral(".kb/recovery"))).entryList({QStringLiteral("*.md")}, QDir::Files).isEmpty());
+            QVERIFY(QDir(dir.filePath(QStringLiteral(".lotus/recovery"))).entryList({QStringLiteral("*.md")}, QDir::Files).isEmpty());
 
             // A successful projection leaves the retry set; later external edits stay untouched.
             QVERIFY(writeFile(path, "External after retry"));
@@ -468,13 +468,13 @@ private slots:
         const auto secondPath = second.filePath(QStringLiteral("second.md"));
         QVERIFY(writeFile(secondPath, "Second vault external text"));
         QVERIFY(window.changeQueue().ensureLocalDocument(QStringLiteral("second.md"), id, QStringLiteral("second-vault")));
-        auto replica = kb_sync::SynchronizedDocument::create();
+        auto replica = lotus_sync::SynchronizedDocument::create();
         (void)replica.replaceText("Should not be projected");
         QVERIFY(window.changeQueue().setDocumentSnapshot(id, bytes(replica.encodeUpdate())));
         QVERIFY(QMetaObject::invokeMethod(&window, "onSyncCompleted", Q_ARG(int, 0), Q_ARG(int, 0)));
         QCOMPARE(readFile(path), QByteArray("Oldneedle"));
         QCOMPARE(readFile(secondPath), QByteArray("Second vault external text"));
-        QVERIFY(!QDir(second.filePath(QStringLiteral(".kb/recovery"))).exists());
+        QVERIFY(!QDir(second.filePath(QStringLiteral(".lotus/recovery"))).exists());
     }
 
     void editorSaveDropsFailedProjection() {
@@ -514,7 +514,7 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
         QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
         QCOMPARE(window.editor()->toPlainText(), QStringLiteral("Recoveredneedle"));
-        const QDir recovery(dir.filePath(QStringLiteral(".kb/recovery")));
+        const QDir recovery(dir.filePath(QStringLiteral(".lotus/recovery")));
         const auto copies = recovery.entryList({QStringLiteral("*.md")}, QDir::Files);
         QCOMPARE(copies.size(), 1);
         QCOMPARE(readFile(recovery.filePath(copies.first())), QByteArray("Externalneedle\r\n"));
@@ -531,18 +531,18 @@ private slots:
         const auto metadata = window.changeQueue().document(id);
         QVERIFY(metadata.has_value());
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
+        QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
         core::Vault vault(dir.path());
         const auto baseline = window.changeQueue().getDocumentFileHash(id);
         const auto invalid = QByteArray::fromHex("fffefd");
         QVERIFY(writeFile(path, invalid));
-        QVERIFY(!kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
+        QVERIFY(!lotus_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
         QCOMPARE(readFile(path), invalid);
         const auto target = outside.filePath(QStringLiteral("outside.md"));
         QVERIFY(writeFile(target, "Do not touch"));
         QVERIFY(QFile::remove(path));
         QVERIFY(QFile::link(target, path));
-        QVERIFY(!kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
+        QVERIFY(!lotus_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata).success);
         QCOMPARE(readFile(target), QByteArray("Do not touch"));
         QCOMPARE(window.changeQueue().getDocumentFileHash(id), baseline);
     }
@@ -550,7 +550,7 @@ private slots:
     void directSaveCannotBypassFailedPreservation() {
         QTemporaryDir dir;
         const auto path = dir.filePath(QStringLiteral("note.md"));
-        const auto recovery = dir.filePath(QStringLiteral(".kb/recovery"));
+        const auto recovery = dir.filePath(QStringLiteral(".lotus/recovery"));
         QVERIFY(writeFile(path, "Oldneedle"));
         ui::MainWindow window(dir.path());
         QVERIFY(window.openFile(path));
@@ -601,8 +601,8 @@ private slots:
         }
         core::Vault vault(dir.path());
         indexer::Database index;
-        QVERIFY(index.open(dir.filePath(QStringLiteral(".kb/index.db"))));
-        const auto result = kb_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
+        QVERIFY(index.open(dir.filePath(QStringLiteral(".lotus/index.db"))));
+        const auto result = lotus_sync::materializeCheckpoint(window.changeQueue(), vault, index, *metadata);
         QVERIFY2(result.success, qPrintable(result.error));
         QCOMPARE(readFile(path), QByteArray("Recoveredneedle"));
         QCOMPARE(result.preserved_path.isEmpty(), missing);
@@ -633,7 +633,7 @@ int main(int argc, char **argv) {
         const auto id = queue.getLocalDocumentId("old.md");
         if (id.isEmpty() || !queue.stageDocumentMove(id, "old.md", "new.md")) std::_Exit(75);
         const auto moved = core::AtomicFile::movePreserving(QDir(args[2]).filePath("old.md"),
-            QDir(args[2]).filePath("new.md"), args[2], QDir(args[2]).filePath(".kb/recovery"));
+            QDir(args[2]).filePath("new.md"), args[2], QDir(args[2]).filePath(".lotus/recovery"));
         std::_Exit(moved.success ? 77 : 76);
     }
     if (args.size() == 4 && args[1] == "--receive-crash-child") {

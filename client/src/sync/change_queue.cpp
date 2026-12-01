@@ -11,7 +11,7 @@
 #include <QVariant>
 #include <algorithm>
 
-namespace kb_sync {
+namespace lotus_sync {
 
 
 
@@ -30,7 +30,7 @@ static ChangeStatus stringToStatus(const QString &s) {
 
 ChangeQueue::ChangeQueue() {
     m_connection_name =
-        QStringLiteral("kb_sync_queue_%1").arg(reinterpret_cast<quintptr>(this));
+        QStringLiteral("lotus_sync_queue_%1").arg(reinterpret_cast<quintptr>(this));
 }
 
 ChangeQueue::ChangeQueue(const QString &connection_name)
@@ -1312,4 +1312,4 @@ void ChangeQueue::clear() {
     q.exec(QStringLiteral("DELETE FROM sync_rename_link_updates;"));
 }
 
-} // namespace kb_sync
+} // namespace lotus_sync
