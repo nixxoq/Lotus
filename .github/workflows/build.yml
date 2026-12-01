@@ -1,0 +1,101 @@
+name: Native builds
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.0'
+      QT_QPA_PLATFORM: offscreen
+      QT_QPA_PLATFORMTHEME: basic
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config libyaml-dev libgl1-mesa-dev libegl1-mesa-dev libnss3 libnspr4 libasound2t64 libxkbcommon-x11-0 libxcb-cursor0 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libgbm1
+          rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: '6.10.2'
+          arch: linux_gcc_64
+          modules: qtwebsockets qtsvg qtimageformats qtwebengine
+          aqtversion: '==3.3.0'
+          install-deps: false
+          cache: true
+      - name: Fetch locked Rust crates
+        run: |
+          cargo fetch --locked --manifest-path shared/ffi/Cargo.toml --target x86_64-unknown-linux-gnu
+          cargo fetch --locked --manifest-path server/Cargo.toml --target x86_64-unknown-linux-gnu
+      - run: cmake --preset linux-release
+      - run: cmake --build --preset linux-release --parallel 2
+      - run: ctest --preset linux-release
+      - name: Rust tests
+        run: |
+          cargo test --locked --offline --manifest-path shared/ffi/Cargo.toml
+          cargo test --locked --offline --manifest-path server/Cargo.toml
+          cargo fmt --manifest-path shared/ffi/Cargo.toml --check
+          cargo fmt --manifest-path server/Cargo.toml --check
+          cargo clippy --locked --offline --manifest-path shared/ffi/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --offline --manifest-path server/Cargo.toml --all-targets -- -D warnings
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: '6.10.2'
+          arch: win64_msvc2022_64
+          modules: qtwebsockets qtsvg qtimageformats qtwebengine
+          aqtversion: '==3.3.0'
+          cache: true
+      - name: Install pinned build tools
+        shell: pwsh
+        run: |
+          $tools = Get-Content tools/windows-toolchain.json -Raw | ConvertFrom-Json
+          rustup toolchain install $tools.rust --profile minimal --target $tools.rustTarget --component rustfmt --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$($tools.rust)" >> $env:GITHUB_ENV
+          git init $env:VCPKG_ROOT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $env:VCPKG_ROOT remote add origin https://github.com/microsoft/vcpkg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $env:VCPKG_ROOT fetch --depth 1 origin $tools.vcpkg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $env:VCPKG_ROOT checkout $tools.vcpkg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native MSVC client and tests
+        shell: cmd
+        run: tools\build.bat -Configuration Release -Test
+      - name: Rust FFI tests
+        shell: pwsh
+        run: |
+          cargo test --locked --offline --manifest-path shared/ffi/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fmt --manifest-path shared/ffi/Cargo.toml --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --offline --manifest-path shared/ffi/Cargo.toml --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-build-evidence
+          path: |
+            build/windows-x64-release/Testing/Temporary/*.log
+            build/windows-x64-release/CMakeFiles/CMakeConfigureLog.yaml
+            build/windows-x64-release/client/Lotus.exe
+          if-no-files-found: ignore

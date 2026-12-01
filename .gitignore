@@ -15,3 +15,5 @@ __pycache__/
 /demo/
 /shared/ffi_spike/
 /docs/implementation_plan.gemini.md
+/.vcpkg/
+/vcpkg_installed/

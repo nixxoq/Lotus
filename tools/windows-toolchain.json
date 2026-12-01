@@ -1,0 +1,10 @@
+{
+  "qt": "6.10.2",
+  "qtArchitecture": "win64_msvc2022_64",
+  "qtModules": "qtwebsockets qtsvg qtimageformats qtwebengine",
+  "msvcToolset": "14.44",
+  "windowsSdk": "10.0.26100.0",
+  "rust": "1.99.0",
+  "rustTarget": "x86_64-pc-windows-msvc",
+  "vcpkg": "9eec002df1cd109f8f104cd966a763daf9751489"
+}

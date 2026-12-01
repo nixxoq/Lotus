@@ -159,7 +159,12 @@ void MainWindow::joinSharedVault(const QString &supplied) {
 }
 
 void MainWindow::connectVaultAccount(const QString &link) {
-
+#ifdef Q_OS_WIN
+    Q_UNUSED(link);
+    QMessageBox::warning(this, tr("Windows storage"),
+        tr("Windows vault storage is not enabled in this build. No invitation was accepted."));
+    return;
+#endif
     const bool joining = !link.isEmpty();
     const auto invitation = joining ? lotus_sync::parseInviteLink(link) : std::nullopt;
     if (joining && !invitation) {

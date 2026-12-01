@@ -1,3 +1,23 @@
+add_test(NAME test_rust_artifacts COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/rust_artifacts.cmake")
+add_executable(test_rust_link test_rust_link.cpp)
+target_link_libraries(test_rust_link PRIVATE lotus_rust_core Qt6::Core Qt6::Test)
+target_include_directories(test_rust_link PRIVATE ../include ../../shared/ffi/include)
+add_test(NAME test_rust_link COMMAND test_rust_link)
+
+if(WIN32)
+    # Unix syscall fault fixtures and Linux server subprocesses are tested on Linux.
+    foreach(name test_preview test_command_palette test_markdown_links test_http_transport)
+        add_executable(${name} ${name}.cpp)
+        target_link_libraries(${name} PRIVATE client_core Qt6::Test)
+        add_test(NAME ${name} COMMAND ${name})
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endforeach()
+    add_executable(test_windows_storage test_windows_storage.cpp)
+    target_link_libraries(test_windows_storage PRIVATE client_core Qt6::Test)
+    add_test(NAME test_windows_storage COMMAND test_windows_storage)
+    return()
+endif()
+
 add_executable(test_roundtrip
     test_roundtrip.cpp
 )

@@ -1,39 +1,31 @@
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Test Sql Network WebSockets WebEngineCore WebEngineWidgets)
 find_package(Threads REQUIRED)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-0.1)
+if(WIN32)
+    find_package(yaml CONFIG REQUIRED)
+    set(LOTUS_YAML_TARGET yaml)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-0.1)
+    set(LOTUS_YAML_TARGET PkgConfig::YAML)
+endif()
 include(cmake/MathText.cmake)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-set(LOTUS_CORE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/target/release/liblotus_core.a")
-
-file(GLOB_RECURSE LOTUS_CORE_RUST_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/src/*.rs"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/include/*.h"
-)
-set(LOTUS_CORE_DEPS
-    ${LOTUS_CORE_RUST_SOURCES}
-    "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/Cargo.toml"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi/Cargo.lock"
-)
-
-add_custom_command(
-    OUTPUT ${LOTUS_CORE_LIB}
-    COMMAND cargo build --locked --release --offline
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../shared/ffi
-    DEPENDS ${LOTUS_CORE_DEPS}
-    COMMENT "Compiling Rust lotus_core static library"
-)
-add_custom_target(cargo_lotus_core DEPENDS ${LOTUS_CORE_LIB})
+include(cmake/RustCore.cmake)
+if(WIN32)
+    set(LOTUS_PLATFORM_SOURCES src/core/atomic_file_windows.cpp src/core/vault_windows.cpp)
+else()
+    set(LOTUS_PLATFORM_SOURCES src/core/atomic_file.cpp src/core/vault.cpp)
+endif()
 
 add_library(client_core STATIC
     include/core/byte_preservation.hpp
     src/core/byte_preservation.cpp
     include/core/atomic_file.hpp
-    src/core/atomic_file.cpp
+    ${LOTUS_PLATFORM_SOURCES}
     include/core/file_watcher.hpp
     src/core/file_watcher.cpp
     include/core/markdown_renderer.hpp
@@ -44,7 +36,6 @@ add_library(client_core STATIC
     src/core/frontmatter.cpp
     src/core/table_edit.cpp
     include/core/vault.hpp
-    src/core/vault.cpp
     include/editor/syntax_highlighter.hpp
     src/editor/syntax_highlighter.cpp
     include/editor/markdown_editor.hpp
@@ -136,15 +127,14 @@ target_link_libraries(client_core PUBLIC
     Qt6::WebSockets
     Qt6::WebEngineCore
     Qt6::WebEngineWidgets
-    ${LOTUS_CORE_LIB}
+    lotus_rust_core
     ${CMAKE_DL_LIBS}
     Threads::Threads
-    PkgConfig::YAML
+    ${LOTUS_YAML_TARGET}
     JKQTPlotter6::JKQTMathText6
-    m
 )
 
-add_executable(lotus
+qt_add_executable(lotus
     src/main.cpp
 )
 
@@ -161,10 +151,24 @@ target_link_libraries(lotus PRIVATE
     Qt6::Network
 )
 
-add_subdirectory(tests)
+if(WIN32)
+    target_compile_definitions(client_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_link_libraries(client_core PUBLIC advapi32)
+    target_compile_options(client_core PRIVATE /utf-8)
+    set_target_properties(lotus PROPERTIES OUTPUT_NAME Lotus WIN32_EXECUTABLE TRUE)
+    target_sources(lotus PRIVATE packaging/lotus.manifest)
+else()
+    target_link_libraries(client_core PUBLIC m)
+endif()
 
-add_executable(attachment_demo EXCLUDE_FROM_ALL tools/attachment_demo.cpp)
-target_link_libraries(attachment_demo PRIVATE client_core)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(attachment_demo EXCLUDE_FROM_ALL tools/attachment_demo.cpp)
+    target_link_libraries(attachment_demo PRIVATE client_core)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(GNUInstallDirs)

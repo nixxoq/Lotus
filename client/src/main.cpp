@@ -10,6 +10,7 @@
 #include <string>
 
 int main(int argc, char *argv[]) {
+    #ifdef Q_OS_LINUX
     const char *xdg = getenv("XDG_RUNTIME_DIR");
     const char *wld = getenv("WAYLAND_DISPLAY");
     bool has_wayland = false;
@@ -21,11 +22,13 @@ int main(int argc, char *argv[]) {
     bool has_x11 = (dpy && *dpy != '\0');
 
     if (!has_wayland) {
-        unsetenv("WAYLAND_DISPLAY");
+        qunsetenv("WAYLAND_DISPLAY");
     }
     if (!has_wayland && !has_x11) {
-        setenv("QT_QPA_PLATFORM", "offscreen", 1);
+        qputenv("QT_QPA_PLATFORM", "offscreen");
     }
+
+    #endif
 
     if (qEnvironmentVariableIsEmpty("QTWEBENGINE_CHROMIUM_FLAGS") &&
         (qEnvironmentVariableIsSet("WSL_DISTRO_NAME") || qEnvironmentVariableIsSet("WSL_INTEROP") ||

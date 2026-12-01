@@ -1,0 +1,8 @@
+function(lotus_rust_artifact out directory target profile)
+    if(target MATCHES "-windows-msvc$")
+        set(filename lotus_core.lib)
+    else()
+        set(filename liblotus_core.a)
+    endif()
+    set(${out} "${directory}/${target}/${profile}/${filename}" PARENT_SCOPE)
+endfunction()

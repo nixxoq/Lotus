@@ -1,7 +1,3 @@
-// unistd's global sync() conflicts with this project's established namespace.
-#define sync posix_sync
-#include <unistd.h>
-#undef sync
 #include "sync/attachment_sync.hpp"
 #include "sync/http_transport.hpp"
 #include "core/atomic_file.hpp"
@@ -25,24 +21,54 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#ifdef Q_OS_WIN
+#include "core/windows_file.hpp"
+#else
+#include <unistd.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#endif
 
 namespace lotus_sync {
 namespace {
 constexpr quint64 chunkSize = 1024 * 1024;
 constexpr quint64 maximumSize = 256 * chunkSize;
+enum class OpenMode { Read, ReadWrite, Create };
+#ifdef Q_OS_WIN
+using NativeFd = HANDLE;
+using FileInfo = core::winfile::Info;
+const NativeFd invalidFd = INVALID_HANDLE_VALUE;
+#else
+using NativeFd = int;
+using FileInfo = struct stat;
+constexpr NativeFd invalidFd = -1;
+#endif
 struct Descriptor {
-    int fd{-1};
-    explicit Descriptor(int value = -1) : fd(value) {}
-    ~Descriptor() { if (fd >= 0) ::close(fd); }
+    NativeFd fd{invalidFd};
+#ifdef Q_OS_WIN
+    core::winfile::PinnedDirectory parents;
+    explicit Descriptor(core::winfile::PinnedDirectory value) : fd(value.get()), parents(std::move(value)) {}
+#endif
+    explicit Descriptor(NativeFd value = invalidFd) : fd(value) {}
+    [[nodiscard]] bool valid() const { return fd != invalidFd; }
+    ~Descriptor() {
+#ifdef Q_OS_WIN
+        if (valid() && !parents) CloseHandle(fd);
+#else
+        if (valid()) ::close(fd);
+#endif
+    }
     Descriptor(const Descriptor &) = delete;
     Descriptor &operator=(const Descriptor &) = delete;
 };
 bool fail(QString *error, const QString &message) { if (error) *error = message; return false; }
 bool nativeFail(QString *error, const QString &operation) {
+#ifdef Q_OS_WIN
+    return core::winfile::nativeFail(error, operation);
+#else
     return fail(error, operation + QStringLiteral(": ") + QString::fromLocal8Bit(std::strerror(errno)));
+#endif
 }
 bool markdown(const QString &path) {
     return path.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)
@@ -57,10 +83,22 @@ QString endpoint(const QUrl &url) {
     normalized.setPath({}); // HTTP routes are rooted at /api/v1, like document sync.
     return normalized.toString(QUrl::FullyEncoded);
 }
+#ifdef Q_OS_WIN
+core::winfile::PinnedDirectory directory(const QString &path, bool create, QString *error) {
+    return core::winfile::openDirectory(path, create, error);
+}
+NativeFd regular(const QString &path, OpenMode mode, bool createParents, QString *error) {
+    auto file = core::winfile::openRegular(path,
+        mode == OpenMode::Read ? GENERIC_READ | READ_CONTROL : GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
+        mode == OpenMode::Create ? OPEN_ALWAYS : OPEN_EXISTING,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, createParents, error);
+    return file ? file.release() : invalidFd;
+}
+#else
 // Walk every ancestor through no-follow descriptors, including the metadata directory.
 int directory(const QString &absolute, bool create, QString *error) {
     Descriptor parent(::open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-    if (parent.fd < 0) { nativeFail(error, "Cannot open filesystem root"); return -1; }
+    if (!parent.valid()) { nativeFail(error, "Cannot open filesystem root"); return -1; }
     for (const auto &part : absolute.split('/', Qt::SkipEmptyParts)) {
         if (part == "." || part == "..") { fail(error, "Unsafe directory path"); return -1; }
         auto name = QFile::encodeName(part);
@@ -80,13 +118,14 @@ int directory(const QString &absolute, bool create, QString *error) {
     parent.fd = -1;
     return result;
 }
-int regular(const QString &path, int flags, bool createParents, QString *error) {
+int regular(const QString &path, OpenMode mode, bool createParents, QString *error) {
+    const int flags = mode == OpenMode::Create ? O_RDWR | O_CREAT : O_RDONLY;
     Descriptor parent(directory(QFileInfo(path).absolutePath(), createParents, error));
-    if (parent.fd < 0) return -1;
+    if (!parent.valid()) return -1;
     const auto name = QFile::encodeName(QFileInfo(path).fileName());
     Descriptor file(::openat(parent.fd, name.constData(), flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
-    if (file.fd < 0) { nativeFail(error, "Cannot safely open attachment"); return -1; }
-    struct stat st{};
+    if (!file.valid()) { nativeFail(error, "Cannot safely open attachment"); return -1; }
+    FileInfo st{};
     if (::fstat(file.fd, &st) != 0) { nativeFail(error, "Cannot inspect attachment"); return -1; }
     if (!S_ISREG(st.st_mode)) { fail(error, "Attachment is not a regular file"); return -1; }
     if ((flags & O_CREAT) && ::fsync(parent.fd) != 0) { nativeFail(error, "Cannot sync attachment directory"); return -1; }
@@ -94,36 +133,95 @@ int regular(const QString &path, int flags, bool createParents, QString *error) 
     file.fd = -1;
     return result;
 }
-bool same(const struct stat &a, const struct stat &b) {
+#endif
+bool same(const FileInfo &a, const FileInfo &b) {
+#ifdef Q_OS_WIN
+    return a == b;
+#else
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size
         && a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
         && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+#endif
 }
-bool readChunk(int fd, quint64 offset, qsizetype length, QByteArray *bytes, QString *error) {
+bool readChunk(NativeFd fd, quint64 offset, qsizetype length, QByteArray *bytes, QString *error) {
     if (QThread::currentThread()->isInterruptionRequested()) return fail(error,"Attachment sync interrupted");
     bytes->resize(length);
     qsizetype done = 0;
     while (done < length) {
+#ifdef Q_OS_WIN
+        DWORD n{};
+        if (!core::winfile::readAt(fd, offset + quint64(done), bytes->data() + done, DWORD(length - done), &n, error)) return false;
+#else
         const auto n = ::pread(fd, bytes->data() + done, size_t(length - done), off_t(offset + quint64(done)));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return nativeFail(error, "Cannot read attachment");
+#endif
         if (!n) return fail(error, "Attachment changed or was truncated");
         done += n;
     }
     return true;
 }
-bool hashFile(int fd, quint64 *size, QString *hash, struct stat *baseline, QString *error) {
-    if (::fstat(fd, baseline) != 0) return nativeFail(error, "Cannot inspect attachment");
-    if (baseline->st_size < 0 || quint64(baseline->st_size) > maximumSize) return fail(error, "Attachment exceeds 256 MiB");
-    *size = quint64(baseline->st_size);
+bool inspectFile(NativeFd fd, FileInfo *info, QString *error) {
+#ifdef Q_OS_WIN
+    return core::winfile::inspect(fd, info, error);
+#else
+    return ::fstat(fd, info) == 0 || nativeFail(error, "Cannot inspect attachment");
+#endif
+}
+quint64 fileSize(const FileInfo &info) {
+#ifdef Q_OS_WIN
+    return info.size;
+#else
+    return quint64(info.st_size);
+#endif
+}
+quint64 fileLinks(const FileInfo &info) {
+#ifdef Q_OS_WIN
+    return info.links;
+#else
+    return quint64(info.st_nlink);
+#endif
+}
+bool flushFile(NativeFd fd, QString *error) {
+#ifdef Q_OS_WIN
+    return core::winfile::flush(fd, error);
+#else
+    return ::fsync(fd) == 0 || nativeFail(error, "Cannot flush attachment");
+#endif
+}
+bool makePrivate(NativeFd fd, QString *error) {
+#ifdef Q_OS_WIN
+    return core::winfile::ownedByCurrentUser(fd, error);
+#else
+    return ::fchmod(fd, 0600) == 0 || nativeFail(error, "Cannot make attachment private");
+#endif
+}
+bool lockFile(NativeFd fd, QString *error) {
+#ifdef Q_OS_WIN
+    return core::winfile::lock(fd, true, true, error);
+#else
+    return ::flock(fd, LOCK_EX | LOCK_NB) == 0 || fail(error, "Attachment sync store is busy");
+#endif
+}
+bool truncateFile(NativeFd fd, quint64 size, QString *error) {
+#ifdef Q_OS_WIN
+    return core::winfile::truncate(fd, size, error);
+#else
+    return ::ftruncate(fd, off_t(size)) == 0 || nativeFail(error, "Cannot recover partial attachment");
+#endif
+}
+bool hashFile(NativeFd fd, quint64 *size, QString *hash, FileInfo *baseline, QString *error) {
+    if (!inspectFile(fd, baseline, error)) return false;
+    if (fileSize(*baseline) > maximumSize) return fail(error, "Attachment exceeds 256 MiB");
+    *size = fileSize(*baseline);
     QCryptographicHash digest(QCryptographicHash::Sha256);
     for (quint64 offset = 0; offset < *size; offset += chunkSize) {
         QByteArray bytes;
         if (!readChunk(fd, offset, qsizetype(std::min(chunkSize, *size - offset)), &bytes, error)) return false;
         digest.addData(bytes);
     }
-    struct stat after{};
-    if (::fstat(fd, &after) != 0) return nativeFail(error, "Cannot inspect attachment");
+    FileInfo after{};
+    if (!inspectFile(fd, &after, error)) return false;
     if (!same(*baseline, after)) return fail(error, "Attachment changed while hashing");
     *hash = QString::fromLatin1(digest.result().toHex());
     return true;
@@ -256,9 +354,9 @@ struct AttachmentSync::Impl {
                 const std::function<void(const QString &,quint64,quint64)> &progress, QString *error) {
         QString absolute;
         if (!valid(r.status.path, &absolute, error)) return false;
-        Descriptor source(regular(absolute, O_RDONLY, false, error));
-        if (source.fd < 0) return false;
-        quint64 size; QString hash; struct stat original{};
+        Descriptor source(regular(absolute, OpenMode::Read, false, error));
+        if (!source.valid()) return false;
+        quint64 size; QString hash; FileInfo original{};
         if (!hashFile(source.fd, &size, &hash, &original, error)) return false;
         if (!r.status.id.isEmpty() && (r.status.total_size != size || r.status.sha256 != hash)) {
             if (r.status.state == "published") return recordError(r, "Local bytes differ from an immutable published attachment; use a new path", error);
@@ -306,10 +404,10 @@ struct AttachmentSync::Impl {
         if (!accept(response)) return false;
         if (progress) progress(r.status.path, r.status.offset, size);
         while (r.status.offset < size) {
-            struct stat current{};
+            FileInfo current{};
             QByteArray bytes;
             const auto offset = r.status.offset;
-            if (::fstat(source.fd, &current) != 0 || !same(original, current)
+            if (!inspectFile(source.fd, &current, error) || !same(original, current)
                 || !readChunk(source.fd, offset, qsizetype(std::min(chunkSize,size-offset)), &bytes, error)) {
                 QString cancelError;
                 r.direction = "restart_upload";
@@ -320,7 +418,7 @@ struct AttachmentSync::Impl {
                 if (!save(r, error)) return false;
                 return recordError(r, "Attachment changed during upload; retry sync", error);
             }
-            if (::fstat(source.fd, &current) != 0 || !same(original, current)) {
+            if (!inspectFile(source.fd, &current, error) || !same(original, current)) {
                 QString cancelError; r.direction = "restart_upload";
                 if (!cancelRow(r, token, &cancelError)) return fail(error, cancelError);
                 return recordError(r, "Attachment changed during upload; retry sync", error);
@@ -340,33 +438,37 @@ struct AttachmentSync::Impl {
         bool exists;
         if (!vault.fileExists(r.status.path, &exists, error)) return false;
         if (exists) {
-            Descriptor destination(regular(absolute, O_RDONLY, false, error));
-            if (destination.fd < 0) return false;
-            quint64 size; QString hash; struct stat st{};
+            Descriptor destination(regular(absolute, OpenMode::ReadWrite, false, error));
+            if (!destination.valid()) return false;
+            quint64 size; QString hash; FileInfo st{};
             if (!hashFile(destination.fd, &size, &hash, &st, error)) return false;
             if (hash != r.status.sha256 || size != r.status.total_size)
                 return recordError(r, "Local path has independent bytes; download is blocked", error);
             // Publication may have succeeded immediately before a failed local SQLite acknowledgement.
-            if (::fsync(destination.fd) != 0) return nativeFail(error, "Cannot sync published attachment");
+            if (!flushFile(destination.fd, error)) return false;
             Descriptor parent(directory(QFileInfo(absolute).absolutePath(), false, error));
-            if (parent.fd < 0 || ::fsync(parent.fd) != 0) return nativeFail(error, "Cannot sync published directory");
+            if (!parent.valid() || !flushFile(parent.fd, error)) return nativeFail(error, "Cannot sync published directory");
             r.status.state = "published"; r.status.offset = size; r.status.error.clear();
             return save(r, error);
         }
-        Descriptor staged(regular(part(r.status.id), O_RDWR | O_CREAT, true, error));
-        if (staged.fd < 0) return false;
-        struct stat st{};
-        if (::fstat(staged.fd, &st) != 0) return nativeFail(error, "Cannot inspect partial attachment");
+        Descriptor staged(regular(part(r.status.id), OpenMode::Create, true, error));
+        if (!staged.valid()) return false;
+        FileInfo st{};
+        if (!inspectFile(staged.fd, &st, error)) return false;
+#ifdef Q_OS_WIN
+        if (!core::winfile::ownedByCurrentUser(staged.fd, error)) return false;
+#else
         if (st.st_uid != ::geteuid()) return fail(error,"Partial attachment belongs to another user");
+#endif
         // Native publication may retain a hardlink before moving the source. Complete verified bytes can
         // still be moved without mutation, but never truncate or chmod an inode with independent aliases.
-        const bool completeAlias = st.st_nlink > 1 && r.status.offset == r.status.total_size
-            && st.st_size == qint64(r.status.total_size);
-        if (st.st_nlink != 1 && !completeAlias) return fail(error,"Partial attachment has independent hardlinks");
+        const bool completeAlias = fileLinks(st) > 1 && r.status.offset == r.status.total_size
+            && fileSize(st) == r.status.total_size;
+        if (fileLinks(st) != 1 && !completeAlias) return fail(error,"Partial attachment has independent hardlinks");
         if (!completeAlias) {
-            if (::fchmod(staged.fd,0600) != 0) return nativeFail(error,"Cannot make partial attachment private");
-            if (st.st_size < qint64(r.status.offset)) r.status.offset = 0;
-            if (::ftruncate(staged.fd, off_t(r.status.offset)) != 0 || ::fsync(staged.fd) != 0)
+            if (!makePrivate(staged.fd, error)) return false;
+            if (fileSize(st) < r.status.offset) r.status.offset = 0;
+            if (!truncateFile(staged.fd, r.status.offset, error) || !flushFile(staged.fd, error))
                 return nativeFail(error, "Cannot recover partial attachment");
         }
         r.status.state = "downloading"; r.status.error.clear();
@@ -382,6 +484,9 @@ struct AttachmentSync::Impl {
             if (chunk.offset != offset || chunk.next_offset != offset+expected || chunk.total_size != r.status.total_size
                 || chunk.sha256 != r.status.sha256 || quint64(chunk.data.size()) != expected)
                 return recordError(r, "Invalid attachment chunk identity, size or offset", error);
+#ifdef Q_OS_WIN
+            if (!core::winfile::writeAt(staged.fd, offset, chunk.data.constData(), DWORD(chunk.data.size()), error)) return false;
+#else
             qsizetype done = 0;
             while (done < chunk.data.size()) {
                 const auto n = ::pwrite(staged.fd, chunk.data.constData()+done, size_t(chunk.data.size()-done), off_t(offset+quint64(done)));
@@ -389,12 +494,13 @@ struct AttachmentSync::Impl {
                 if (n <= 0) return nativeFail(error, "Cannot write partial attachment");
                 done += n;
             }
-            if (::fsync(staged.fd) != 0) return nativeFail(error, "Cannot sync partial attachment");
+#endif
+            if (!flushFile(staged.fd, error)) return nativeFail(error, "Cannot sync partial attachment");
             r.status.offset = chunk.next_offset;
             if (!save(r, error)) return false;
             if (progress) progress(r.status.path, r.status.offset, r.status.total_size);
         }
-        quint64 size; QString hash; struct stat before{};
+        quint64 size; QString hash; FileInfo before{};
         if (!hashFile(staged.fd, &size, &hash, &before, error)) return false;
         if (size != r.status.total_size || hash != r.status.sha256) {
             // Never publish corrupt bytes. A persisted zero offset permits an explicit subsequent retry.
@@ -405,8 +511,8 @@ struct AttachmentSync::Impl {
                                                            vault.rootPath()+"/.lotus/recovery");
         if (!moved.success) return recordError(r, moved.error_message, error);
         // Reopen through no-follow descriptors: publication can race a same-user replacement.
-        Descriptor published(regular(absolute, O_RDONLY, false, error));
-        if (published.fd < 0 || !hashFile(published.fd, &size, &hash, &before, error)) return false;
+        Descriptor published(regular(absolute, OpenMode::Read, false, error));
+        if (!published.valid() || !hashFile(published.fd, &size, &hash, &before, error)) return false;
         if (size != r.status.total_size || hash != r.status.sha256)
             return recordError(r, "Published attachment changed; retained recovery data is preserved", error);
         r.status.state = "published"; r.status.error.clear();
@@ -424,15 +530,19 @@ bool AttachmentSync::open(QString *error) {
     if (!m->vault.isOpen() || QUuid(m->remote).isNull() || !m->transport) return fail(error, "Invalid attachment vault or transport");
     m->metadata = m->vault.rootPath()+"/.lotus/attachments";
     Descriptor storage(directory(m->metadata, true, error));
-    if (storage.fd < 0) return false;
+    if (!storage.valid()) return false;
+#ifdef Q_OS_WIN
+    if (!core::winfile::ownedByCurrentUser(storage.fd, error) || !flushFile(storage.fd, error))
+#else
     if (::fchmod(storage.fd,0700) != 0 || ::fsync(storage.fd) != 0)
+#endif
         return nativeFail(error,"Cannot make attachment staging private");
     const auto url = m->transport->baseUrl();
     if (!url.isValid() || url.host().isEmpty() || (url.scheme() != "http" && url.scheme() != "https")
         || !url.userInfo().isEmpty()) return fail(error,"Invalid attachment sync endpoint");
-    Descriptor lock(regular(m->metadata+"/operation.lock",O_RDWR|O_CREAT,false,error));
-    if (lock.fd < 0) return false;
-    if (::flock(lock.fd,LOCK_EX|LOCK_NB) != 0) return fail(error,"Attachment sync store is busy");
+    Descriptor lock(regular(m->metadata+"/operation.lock",OpenMode::Create,false,error));
+    if (!lock.valid()) return false;
+    if (!lockFile(lock.fd, error)) return false;
     const auto database = m->metadata+"/transfers.sqlite";
     if (!core::AtomicFile::prepareDatabase(database, error)) return false;
     m->db = QSqlDatabase::addDatabase("QSQLITE",m->connection);
@@ -469,9 +579,9 @@ QList<AttachmentStatus> AttachmentSync::statuses(QString *error) {
 bool AttachmentSync::cancel(const QString &path, const QString &token, QString *error) {
     if (error) error->clear();
     if (!m->binding(error)) return false;
-    Descriptor lock(regular(m->metadata+"/operation.lock",O_RDWR|O_CREAT,false,error));
-    if (lock.fd < 0) return false;
-    if (::flock(lock.fd,LOCK_EX|LOCK_NB) != 0) return fail(error,"Attachment sync is busy; stop it before cancellation");
+    Descriptor lock(regular(m->metadata+"/operation.lock",OpenMode::Create,false,error));
+    if (!lock.valid()) return false;
+    if (!lockFile(lock.fd, error)) return false;
     QList<Impl::Row> rows;
     if (!m->load(&rows,error)) return false;
     for (auto &r : rows) if (r.status.path == path) {
@@ -488,9 +598,9 @@ bool AttachmentSync::synchronize(const QString &token, QString *error,
     QScopedValueRollback<std::function<bool()>> stop(m->shouldStop,should_stop);
     if (error) error->clear();
     if (!m->binding(error)) return false;
-    Descriptor lock(regular(m->metadata+"/operation.lock",O_RDWR|O_CREAT,false,error));
-    if (lock.fd < 0) return false;
-    if (::flock(lock.fd,LOCK_EX|LOCK_NB) != 0) return fail(error,"Attachment sync is already active");
+    Descriptor lock(regular(m->metadata+"/operation.lock",OpenMode::Create,false,error));
+    if (!lock.valid()) return false;
+    if (!lockFile(lock.fd, error)) return false;
     QList<Impl::Row> rows;
     if (!m->load(&rows,error)) return false;
     for (auto &r : rows) if (!download_only && r.status.state == "cancel_pending" && !m->cancelRow(r,token,error)) return false;

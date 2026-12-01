@@ -388,7 +388,12 @@ void MainWindow::resetVault() {
 }
 
 bool MainWindow::openVault(const QString &vault_path) {
-
+#ifdef Q_OS_WIN
+    // Compilation is enabled before the Windows recovery/durability gate is closed.
+    m_status_label->setText(tr("Windows vault storage is not enabled in this build. Existing files were left unchanged."));
+    Q_UNUSED(vault_path);
+    return false;
+#endif
     core::Vault next_vault;
     if (!next_vault.open(vault_path)) {
         m_status_label->setText(QStringLiteral("Failed to open vault path: ") + vault_path);
