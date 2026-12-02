@@ -41,7 +41,7 @@ try {
     }
     & cmake --preset $preset
     if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
-    & cmake --build --preset $preset --parallel 2
+    & cmake --build --preset $preset --parallel
     if ($LASTEXITCODE -ne 0) { throw 'CMake build failed.' }
     if ($Test) {
         $env:QT_QPA_PLATFORM = 'offscreen'

@@ -36,7 +36,7 @@ jobs:
           cargo fetch --locked --manifest-path shared/ffi/Cargo.toml --target x86_64-unknown-linux-gnu
           cargo fetch --locked --manifest-path server/Cargo.toml --target x86_64-unknown-linux-gnu
       - run: cmake --preset linux-release
-      - run: cmake --build --preset linux-release --parallel 2
+      - run: cmake --build --preset linux-release --parallel
       - run: ctest --preset linux-release
       - name: Rust tests
         run: |
