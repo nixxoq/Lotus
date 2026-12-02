@@ -2,9 +2,9 @@
 
 The Windows target is the Lotus client and its Rust FFI, built with x64 MSVC. The server remains Linux-only. WSL runs the Linux build; `tools/build.bat` now initializes MSVC and invokes the native PowerShell build driver.
 
-## Current storage gate
+## Current status
 
-The Windows executable is a native build preview. Opening vaults and connecting accounts are blocked until W2 storage checks are complete. The backend and its tests perform real Win32/NTFS operations, but replacement currently has a reader-visible interval between retaining the original and publishing the new file. Power-loss namespace durability and the SQLite path-open handoff also remain unproven. Do not use this build with production vaults. The gate has no runtime setting to bypass it.
+The Windows client implements Win32 handle-pinned vault/recovery storage (`windows_file.hpp`, `atomic_file_windows.cpp`, `vault_windows.cpp`, `attachment_sync.cpp`), DPAPI credential storage (`credential_store_windows.cpp`), per-user `lotus://join` registry activation + single-instance IPC, portable ZIP vs installed storage paths (`app_paths.cpp`), and unified Inno Setup / portable ZIP packaging. Native Windows 11 clean-VM execution and cross-platform Live Share verification against a Linux server remain required gates before closing W5.
 
 ## Pinned build environment
 
@@ -50,6 +50,13 @@ Windows configures no server build target and no Linux server/demo subprocess fi
 
 The storage tests use disposable local NTFS paths. They cover reserved names, legacy metadata, no-replace publication, retained old handles, sharing failures, replay over missing/newer targets, moves and archive review. Prepared journal states are not physical power-loss tests. ACL inheritance, case-only rename, adversarial races and SQLite connection-lifetime protection remain W2 gates.
 
+## Packaging (W4)
+
+Run `tools\package_windows.ps1 -Configuration Release` from a Windows developer shell after `tools\build.bat -Configuration Release` to produce both artifacts from one staged payload under `build\windows-x64-release\dist\`:
+
+- `Lotus-0.1.0-windows-x64-setup.exe` (Inno Setup per-user installer installing to `%LOCALAPPDATA%\Programs\Lotus`, registering `HKCU\Software\Classes\lotus`, and storing data in `%LOCALAPPDATA%\Lotus`; uninstall removes the app and URI handler while leaving user vaults and data intact).
+- `Lotus-0.1.0-windows-x64-portable.zip` (includes `lotus.portable`, storing credentials, `personal-vaults`, and portable GeoGebra assets under `LotusData\` beside `Lotus.exe`; DPAPI credentials remain bound to the current Windows user).
+
 ## Verification
 
-`.github/workflows/build.yml` runs native Windows/MSVC builds and Linux regressions with read-only repository permissions. Windows artifacts contain diagnostic build/test evidence, not a deployable release. Native build execution and test outcomes must be recorded in the implementation plan before W1 is marked complete. MinGW syntax checking on Linux verifies declarations only and is not MSVC or NTFS proof.
+`.github/workflows/build.yml` runs native Windows/MSVC builds, test suites, Windows packaging/URI smoke checks, and Linux regressions with read-only repository permissions. Native Windows 11 clean-VM execution and cross-platform Live Share against a Linux server must be recorded in `docs/implementation_plan.md` before closing W5.

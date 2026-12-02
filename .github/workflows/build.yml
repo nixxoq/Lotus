@@ -81,6 +81,20 @@ jobs:
       - name: Native MSVC client and tests
         shell: cmd
         run: tools\build.bat -Configuration Release -Test
+      - name: Stage Windows ZIP and Inno Setup installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tools\package_windows.ps1 -Configuration Release -Version 0.1.0
+          Expand-Archive -Path build\windows-x64-release\dist\Lotus-0.1.0-windows-x64-portable.zip -DestinationPath build\windows-x64-release\zip-smoke -Force
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & build\windows-x64-release\zip-smoke\Lotus.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build\windows-x64-release\stage\Lotus.exe --register-uri
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build\windows-x64-release\stage\Lotus.exe --unregister-uri
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Rust FFI tests
         shell: pwsh
         run: |
@@ -97,5 +111,6 @@ jobs:
           path: |
             build/windows-x64-release/Testing/Temporary/*.log
             build/windows-x64-release/CMakeFiles/CMakeConfigureLog.yaml
-            build/windows-x64-release/client/Lotus.exe
+            build/windows-x64-release/dist/Lotus-*-windows-x64-portable.zip
+            build/windows-x64-release/dist/Lotus-*-windows-x64-setup.exe
           if-no-files-found: ignore
