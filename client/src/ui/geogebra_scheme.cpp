@@ -17,7 +17,9 @@ namespace ui {
 namespace {
 
 QByteArray appletHtmlBytes() {
-    const QString html = QStringLiteral(R"HTML(<!DOCTYPE html>
+    QString html;
+    html.reserve(36000);
+    html.append(QStringLiteral(R"HTML(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -199,7 +201,8 @@ QByteArray appletHtmlBytes() {
     border-top-color: var(--lotus-accent) !important;
     border-bottom-color: var(--lotus-accent) !important;
   }
-  body .GeoGebraFrame .TabbedKeyBoard.KeyBoard {
+)HTML"));
+    html.append(QStringLiteral(R"HTML(  body .GeoGebraFrame .TabbedKeyBoard.KeyBoard {
     background-color: var(--lotus-rail) !important;
     border-top: 1px solid var(--lotus-border) !important;
     box-shadow: none !important;
@@ -345,7 +348,8 @@ QByteArray appletHtmlBytes() {
     color: var(--lotus-text) !important;
     background-color: transparent !important;
   }
-  body .gwt-PopupPanel .listMenuItem:hover,
+)HTML"));
+    html.append(QStringLiteral(R"HTML(  body .gwt-PopupPanel .listMenuItem:hover,
   body .gwt-PopupPanel .listMenuItem.fakeFocus,
   body .gwt-PopupPanel.contextSubMenu .listMenuItem.ariaItemWithButton.selectedItem,
   body .gwt-PopupPanel.contextSubMenu .listMenuItem.selectedItem,
@@ -496,7 +500,8 @@ QByteArray appletHtmlBytes() {
   body .GeoGebraFrame .componentTab .tabList .tabBtn.selected .gwt-Label {
     color: var(--lotus-accent) !important;
   }
-  body .GeoGebraFrame .dropDown,
+)HTML"));
+    html.append(QStringLiteral(R"HTML(  body .GeoGebraFrame .dropDown,
   body .GeoGebraFrame .comboBox,
   body .GeoGebraFrame .inputTextField,
   body .GeoGebraFrame .textEdit {
@@ -647,7 +652,8 @@ QByteArray appletHtmlBytes() {
     background: var(--lotus-muted) !important;
   }
 </style>
-<script src="geogebra-app://localhost/deployggb.js"></script>
+)HTML"));
+    html.append(QStringLiteral(R"HTML(<script src="geogebra-app://localhost/deployggb.js"></script>
 </head>
 <body>
 <div id="ggb-loading">Loading GeoGebra…</div>
@@ -781,7 +787,8 @@ QByteArray appletHtmlBytes() {
         notify("__LOTUS_GGB_READY__", {});
       }
     };
-
+)HTML"));
+    html.append(QStringLiteral(R"HTML(
     if (pendingConfig.stateBase64) {
       params.ggbBase64 = pendingConfig.stateBase64;
     } else if (pendingConfig.materialId) {
@@ -894,7 +901,8 @@ QByteArray appletHtmlBytes() {
 </script>
 </body>
 </html>
-)HTML")
+)HTML"));
+    return html
         .arg(QLatin1String(WorkspaceTheme::canvas),
              QLatin1String(WorkspaceTheme::text),
              QLatin1String(WorkspaceTheme::muted),
@@ -903,8 +911,8 @@ QByteArray appletHtmlBytes() {
              QLatin1String(WorkspaceTheme::selection),
              QLatin1String(WorkspaceTheme::sidebar),
              QLatin1String(WorkspaceTheme::rail),
-             QLatin1String(WorkspaceTheme::border));
-    return html.toUtf8();
+             QLatin1String(WorkspaceTheme::border))
+        .toUtf8();
 }
 
 QString resolveBundleFile(const QString &bundleRoot, const QString &requestPath) {
