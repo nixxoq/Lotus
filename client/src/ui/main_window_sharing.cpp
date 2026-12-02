@@ -1,5 +1,6 @@
 #include "ui/main_window.hpp"
 
+#include "core/app_paths.hpp"
 #include "core/atomic_file.hpp"
 #include "sync/credential_store.hpp"
 #include "sync/invite_link.hpp"
@@ -79,16 +80,27 @@ bool validRole(const QString &role) {
 
 bool overlapsPersonalStorage(const QString &root) {
     if (root.isEmpty()) return false;
-    const auto data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const auto data = core::appDataDirectory();
     if (data.isEmpty()) return false;
     const auto storage = QDir::cleanPath(QDir(data).absoluteFilePath(QStringLiteral("personal-vaults")));
     auto ancestor = storage;
-    while (!QFileInfo::exists(ancestor) && ancestor != u"/") ancestor = QFileInfo(ancestor).path();
+    while (!QFileInfo::exists(ancestor)) {
+        const auto parent = QFileInfo(ancestor).path();
+        if (parent.isEmpty() || parent == ancestor) break;
+        ancestor = parent;
+    }
     const auto canonical = QFileInfo(ancestor).canonicalFilePath();
     if (canonical.isEmpty()) return true;
-    const auto location = QDir(canonical).absoluteFilePath(QDir(ancestor).relativeFilePath(storage));
-    return root == location || root.startsWith(location + u'/') ||
-        location.startsWith(root.endsWith(u'/') ? root : root + u'/');
+    const auto location = QDir::cleanPath(QDir(canonical).absoluteFilePath(QDir(ancestor).relativeFilePath(storage)));
+    const auto cleanRoot = QDir::cleanPath(root);
+#ifdef Q_OS_WIN
+    constexpr auto sensitivity = Qt::CaseInsensitive;
+#else
+    constexpr auto sensitivity = Qt::CaseSensitive;
+#endif
+    return cleanRoot.compare(location, sensitivity) == 0 ||
+        cleanRoot.startsWith(location.endsWith(u'/') ? location : location + u'/', sensitivity) ||
+        location.startsWith(cleanRoot.endsWith(u'/') ? cleanRoot : cleanRoot + u'/', sensitivity);
 }
 
 QString validateEmptyFolder(QWidget *parent, const QString &path) {
@@ -159,12 +171,6 @@ void MainWindow::joinSharedVault(const QString &supplied) {
 }
 
 void MainWindow::connectVaultAccount(const QString &link) {
-#ifdef Q_OS_WIN
-    Q_UNUSED(link);
-    QMessageBox::warning(this, tr("Windows storage"),
-        tr("Windows vault storage is not enabled in this build. No invitation was accepted."));
-    return;
-#endif
     const bool joining = !link.isEmpty();
     const auto invitation = joining ? lotus_sync::parseInviteLink(link) : std::nullopt;
     if (joining && !invitation) {
@@ -725,7 +731,7 @@ void MainWindow::editPersonalCopy() {
     if (!viewerVault() || !m_active_view || sharesPersonalStorage()) return;
     const auto record = m_change_queue.document(m_active_view->session->id);
     if (!record || record->deleted || QUuid(record->server_id).isNull() || QUuid(m_account_id).isNull()) return;
-    const auto parent = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const auto parent = core::appDataDirectory();
     if (parent.isEmpty()) return;
     const auto key = QCryptographicHash::hash(
         (m_server_url.toString() + u'\n' + m_server_vault_id + u'\n' + m_account_id).toUtf8(),

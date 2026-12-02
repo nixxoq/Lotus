@@ -16,12 +16,24 @@ set(CMAKE_AUTOUIC ON)
 
 include(cmake/RustCore.cmake)
 if(WIN32)
-    set(LOTUS_PLATFORM_SOURCES src/core/atomic_file_windows.cpp src/core/vault_windows.cpp)
+    set(LOTUS_PLATFORM_SOURCES
+        src/core/atomic_file_windows.cpp
+        src/core/vault_windows.cpp
+        src/sync/credential_store_windows.cpp
+        include/sync/uri_handler_windows.hpp
+        src/sync/uri_handler_windows.cpp
+    )
 else()
-    set(LOTUS_PLATFORM_SOURCES src/core/atomic_file.cpp src/core/vault.cpp)
+    set(LOTUS_PLATFORM_SOURCES
+        src/core/atomic_file.cpp
+        src/core/vault.cpp
+        src/sync/credential_store.cpp
+    )
 endif()
 
 add_library(client_core STATIC
+    include/core/app_paths.hpp
+    src/core/app_paths.cpp
     include/core/byte_preservation.hpp
     src/core/byte_preservation.cpp
     include/core/atomic_file.hpp
@@ -81,7 +93,6 @@ add_library(client_core STATIC
     include/sync/attachment_sync.hpp
     src/sync/attachment_sync.cpp
     include/sync/credential_store.hpp
-    src/sync/credential_store.cpp
     include/ui/workspace_theme.hpp
     src/ui/workspace_theme.cpp
     src/ui/main_window_workspace.cpp
@@ -153,7 +164,7 @@ target_link_libraries(lotus PRIVATE
 
 if(WIN32)
     target_compile_definitions(client_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-    target_link_libraries(client_core PUBLIC advapi32)
+    target_link_libraries(client_core PUBLIC advapi32 crypt32)
     target_compile_options(client_core PRIVATE /utf-8)
     set_target_properties(lotus PROPERTIES OUTPUT_NAME Lotus WIN32_EXECUTABLE TRUE)
     target_sources(lotus PRIVATE packaging/lotus.manifest)

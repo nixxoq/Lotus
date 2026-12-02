@@ -1,4 +1,5 @@
 #include "ui/geogebra_scheme.hpp"
+#include "core/app_paths.hpp"
 #include "ui/workspace_theme.hpp"
 
 #include <QBuffer>
@@ -7,7 +8,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeDatabase>
-#include <QStandardPaths>
 #include <QWebEngineProfile>
 #include <QWebEngineSettings>
 #include <QWebEngineUrlRequestJob>
@@ -953,28 +953,28 @@ void registerGeoGebraUrlScheme() {
     QWebEngineUrlScheme::registerScheme(scheme);
 }
 
-QString geoGebraBundleInstallPath() {
-    const auto env = qEnvironmentVariable("LOTUS_GEOGEBRA_DIR");
-    if (!env.isEmpty()) return env;
-    const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (!base.isEmpty()) return QDir(base).filePath(QStringLiteral("Lotus/geogebra"));
-    return QDir::home().filePath(QStringLiteral(".local/share/Lotus/geogebra"));
-}
-
 QString findGeoGebraBundleRoot() {
+    constexpr QStringView kGeoGebraAppBundleDir = u"geogebra";
+    constexpr QStringView kDeployNestedPath = u"GeoGebra/deployggb.js";
+    constexpr QStringView kDeployDirectPath = u"deployggb.js";
+
     QStringList candidates;
-    const auto env = qEnvironmentVariable("LOTUS_GEOGEBRA_DIR");
-    if (!env.isEmpty()) candidates.append(env);
-    const auto genericData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (!genericData.isEmpty()) candidates.append(QDir(genericData).filePath(QStringLiteral("Lotus/geogebra")));
-    candidates.append(QDir::home().filePath(QStringLiteral(".local/share/Lotus/geogebra")));
-    if (QCoreApplication::instance()) {
-        candidates.append(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("geogebra")));
+    const QString appBundleDir = QCoreApplication::instance()
+        ? QDir(QCoreApplication::applicationDirPath()).filePath(kGeoGebraAppBundleDir.toString())
+        : QString{};
+    const QString dataDir = core::geoGebraDataDirectory();
+
+    if (core::isPortableMode()) {
+        if (!appBundleDir.isEmpty()) candidates.append(appBundleDir);
+        if (!dataDir.isEmpty() && !candidates.contains(dataDir)) candidates.append(dataDir);
+    } else {
+        if (!dataDir.isEmpty()) candidates.append(dataDir);
+        if (!appBundleDir.isEmpty() && !candidates.contains(appBundleDir)) candidates.append(appBundleDir);
     }
 
     for (const auto &dir : candidates) {
-        if (QFileInfo::exists(QDir(dir).filePath(QStringLiteral("GeoGebra/deployggb.js"))) ||
-            QFileInfo::exists(QDir(dir).filePath(QStringLiteral("deployggb.js")))) {
+        if (QFileInfo::exists(QDir(dir).filePath(kDeployNestedPath.toString())) ||
+            QFileInfo::exists(QDir(dir).filePath(kDeployDirectPath.toString()))) {
             return dir;
         }
     }

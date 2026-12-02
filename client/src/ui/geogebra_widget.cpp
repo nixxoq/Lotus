@@ -1,3 +1,4 @@
+#include "core/app_paths.hpp"
 #include "ui/geogebra_widget.hpp"
 #include "ui/geogebra_scheme.hpp"
 #include "ui/workspace_theme.hpp"
@@ -21,7 +22,6 @@
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QStackedWidget>
-#include <QStandardPaths>
 #include <QStyle>
 #include <QTimer>
 #include <QToolButton>
@@ -244,7 +244,7 @@ void GeoGebraWidget::setupUi() {
     missingLayout->setSpacing(10);
     m_missingLabel = new QLabel(
         tr("Offline GeoGebra bundle is not installed yet.\nExpected location: %1")
-            .arg(geoGebraBundleInstallPath()),
+            .arg(core::geoGebraDataDirectory()),
         m_missingPanel);
     m_missingLabel->setAlignment(Qt::AlignCenter);
     m_missingLabel->setWordWrap(true);
@@ -708,7 +708,7 @@ void GeoGebraWidget::onBundleDownloadClicked() {
     m_downloadButton->setEnabled(false);
     m_downloadButton->setText(tr("Downloading…"));
 
-    const auto installDir = geoGebraBundleInstallPath();
+    const auto installDir = core::geoGebraDataDirectory();
     auto *proc = new QProcess(this);
     const QString script = QStringLiteral(
         "set -eu; mkdir -p \"$1\"; "

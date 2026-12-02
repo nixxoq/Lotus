@@ -11,7 +11,6 @@ namespace ui {
 void registerGeoGebraUrlScheme();
 QString findGeoGebraBundleRoot();
 bool isGeoGebraBundleAvailable();
-QString geoGebraBundleInstallPath();
 QWebEngineProfile *sharedGeoGebraProfile();
 
 class GeoGebraUrlSchemeHandler final : public QWebEngineUrlSchemeHandler {
