@@ -45,7 +45,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'CMake build failed.' }
     if ($Test) {
         $env:QT_QPA_PLATFORM = 'offscreen'
-        $jkqtOutDir = Join-Path $buildRoot '_deps/jkqtplotter-build/output'
+        $jkqtOutDir = Join-Path $projectRoot "build/$preset/_deps/jkqtplotter-build/output"
         if (Test-Path $jkqtOutDir) {
             $env:PATH = "$jkqtOutDir;$env:PATH"
         }
