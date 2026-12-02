@@ -88,6 +88,40 @@ inline bool validName(QStringView name) {
              && QStringView(u"123456789¹²³").contains(stem.back()));
 }
 
+inline QString extendedPath(const QString &path) {
+    const auto native = QDir::toNativeSeparators(path);
+    if (native.isEmpty() || native.startsWith(u"\\\\?\\")) return native;
+    return QStringLiteral("\\\\?\\") + native;
+}
+
+inline QString canonicalizeExistingDirectoryPrefix(const QString &full) {
+    // Expand existing 8.3 short directory ancestors (e.g. %TEMP% C:/Users/RUNNER~1/...)
+    // while keeping non-directory leaf names untouched so file-alias checks remain strict.
+    QString prefix = full;
+    while (prefix.size() > 3) {
+        const auto wide = extendedPath(prefix).toStdWString();
+        const DWORD attrs = GetFileAttributesW(wide.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            const DWORD needed = GetLongPathNameW(wide.c_str(), nullptr, 0);
+            if (needed > 0) {
+                std::wstring resolved(needed, L'\0');
+                const DWORD copied = GetLongPathNameW(wide.c_str(), resolved.data(), needed);
+                if (copied > 0 && copied < needed) {
+                    resolved.resize(copied);
+                    QString longPrefix = QDir::fromNativeSeparators(QString::fromStdWString(resolved));
+                    if (longPrefix.startsWith(u"//?/")) longPrefix.remove(0, 4);
+                    return longPrefix + full.mid(prefix.size());
+                }
+            }
+            break;
+        }
+        const auto slash = prefix.lastIndexOf(u'/');
+        if (slash <= 2) break;
+        prefix.truncate(slash);
+    }
+    return full;
+}
+
 inline QString absolutePath(const QString &path) {
     const auto native = QDir::fromNativeSeparators(path);
     if (native.isEmpty() || native.startsWith(u"//") || native.contains(QChar::Null)) return {};
@@ -95,9 +129,12 @@ inline QString absolutePath(const QString &path) {
     // Explicit traversal must remain invalid before QDir normalizes anything.
     for (const auto &part : native.split(u'/'))
         if (part == u"." || part == u"..") return {};
-    const auto full = QDir::cleanPath(QDir::current().absoluteFilePath(native));
-    if (full.size() < 3 || !QStringView(u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz").contains(full.at(0)) ||
-        full[1] != u':' || full[2] != u'/') return {};
+    const auto cleaned = QDir::cleanPath(QDir::current().absoluteFilePath(native));
+    if (cleaned.size() < 3 || !QStringView(u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz").contains(cleaned.at(0)) ||
+        cleaned[1] != u':' || cleaned[2] != u'/') return {};
+    for (const auto &part : cleaned.mid(3).split(u'/', Qt::SkipEmptyParts))
+        if (!validName(part)) return {};
+    const auto full = canonicalizeExistingDirectoryPrefix(cleaned);
     for (const auto &part : full.mid(3).split(u'/', Qt::SkipEmptyParts))
         if (!validName(part)) return {};
     return full;
@@ -275,12 +312,6 @@ struct PinnedDirectory {
     [[nodiscard]] HANDLE get() const { return ancestors.empty() ? INVALID_HANDLE_VALUE : ancestors.back().get(); }
     explicit operator bool() const { return !ancestors.empty(); }
 };
-
-inline QString extendedPath(const QString &path) {
-    const auto native = QDir::toNativeSeparators(path);
-    if (native.isEmpty() || native.startsWith(u"\\\\?\\")) return native;
-    return QStringLiteral("\\\\?\\") + native;
-}
 
 inline PinnedDirectory openDirectory(const QString &path, bool create, QString *error, bool *missing = nullptr,
                                      bool writable = false) {

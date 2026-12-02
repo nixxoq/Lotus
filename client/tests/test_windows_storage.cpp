@@ -162,6 +162,48 @@ private slots:
         QVERIFY(!core::AtomicFile::prepareDatabase(QDir(junction).filePath(QStringLiteral("db.sqlite")), &error));
     }
 
+    void shortDirectoryPrefixSupportedFileAliasRejected() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString nestedDir = root.filePath(QStringLiteral("very_long_directory_prefix"));
+        QVERIFY(QDir().mkpath(nestedDir));
+        const auto nativeNested = extendedPath(nestedDir).toStdWString();
+        const DWORD needed = GetShortPathNameW(nativeNested.c_str(), nullptr, 0);
+        QVERIFY(needed > 0);
+        std::wstring shortBuf(needed, L'\0');
+        const DWORD copied = GetShortPathNameW(nativeNested.c_str(), shortBuf.data(), needed);
+        QVERIFY(copied > 0 && copied < needed);
+        shortBuf.resize(copied);
+        QString shortVault = QDir::fromNativeSeparators(QString::fromStdWString(shortBuf));
+        if (shortVault.startsWith(u"//?/")) shortVault.remove(0, 4);
+
+        const QString notePath = QDir(shortVault).filePath(QStringLiteral("very_long_note_filename.md"));
+        const QString recovery = QDir(shortVault).filePath(QStringLiteral(".lotus/recovery"));
+        const auto saved = core::AtomicFile::writeAtomicPreserving(notePath, "short-prefix", recovery, {});
+        QVERIFY2(saved.success, qPrintable(saved.error_message));
+
+        core::Vault vault(shortVault);
+        QVERIFY(vault.isOpen());
+        QCOMPARE(vault.relativePath(notePath), QStringLiteral("very_long_note_filename.md"));
+
+        // 8.3 short filename aliases inside an open vault must still be rejected.
+        const auto nativeNote = extendedPath(QDir(nestedDir).filePath(QStringLiteral("very_long_note_filename.md"))).toStdWString();
+        const DWORD noteNeeded = GetShortPathNameW(nativeNote.c_str(), nullptr, 0);
+        if (noteNeeded > 0) {
+            std::wstring shortNoteBuf(noteNeeded, L'\0');
+            if (GetShortPathNameW(nativeNote.c_str(), shortNoteBuf.data(), noteNeeded) > 0) {
+                const QString shortLeaf = QDir::fromNativeSeparators(QString::fromStdWString(shortNoteBuf.c_str())).section(u'/', -1);
+                if (shortLeaf.compare(QStringLiteral("very_long_note_filename.md"), Qt::CaseInsensitive) != 0) {
+                    QByteArray ignored;
+                    QString aliasErr;
+                    QVERIFY(!vault.readFile(shortLeaf, &ignored, &aliasErr));
+                    QVERIFY(!core::AtomicFile::writeAtomicPreserving(
+                        QDir(shortVault).filePath(shortLeaf), "alias-write", recovery, {}).success);
+                }
+            }
+        }
+    }
+
     void faultInjectionInterruptedReplacementAndFlush() {
         QTemporaryDir root;
         QVERIFY(root.isValid());

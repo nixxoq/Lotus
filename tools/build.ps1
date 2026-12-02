@@ -45,7 +45,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'CMake build failed.' }
     if ($Test) {
         $env:QT_QPA_PLATFORM = 'offscreen'
-        & ctest --preset $preset
+        $jkqtOutDir = Join-Path $buildRoot '_deps/jkqtplotter-build/output'
+        if (Test-Path $jkqtOutDir) {
+            $env:PATH = "$jkqtOutDir;$env:PATH"
+        }
+        & ctest --preset $preset --output-on-failure
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows tests failed.' }
     }
 } finally { Pop-Location }
