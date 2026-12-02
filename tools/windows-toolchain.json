@@ -1,7 +1,7 @@
 {
   "qt": "6.10.2",
   "qtArchitecture": "win64_msvc2022_64",
-  "qtModules": "qtwebsockets qtsvg qtimageformats qtwebengine",
+  "qtModules": "qtwebsockets qtimageformats qtpositioning qtwebchannel qtwebengine",
   "msvcToolset": "14.44",
   "windowsSdk": "10.0.26100.0",
   "rust": "1.99.0",

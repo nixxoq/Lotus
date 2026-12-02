@@ -27,7 +27,7 @@ jobs:
         with:
           version: '6.10.2'
           arch: linux_gcc_64
-          modules: qtwebsockets qtsvg qtimageformats qtwebengine
+          modules: qtwebsockets qtimageformats qtpositioning qtwebchannel qtwebengine
           aqtversion: '==3.3.0'
           install-deps: false
           cache: true
@@ -58,7 +58,7 @@ jobs:
         with:
           version: '6.10.2'
           arch: win64_msvc2022_64
-          modules: qtwebsockets qtsvg qtimageformats qtwebengine
+          modules: qtwebsockets qtimageformats qtpositioning qtwebchannel qtwebengine
           aqtversion: '==3.3.0'
           cache: true
       - name: Install pinned build tools
