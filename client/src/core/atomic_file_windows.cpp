@@ -15,8 +15,44 @@ using namespace winfile;
 constexpr auto shared = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 constexpr auto pinned = FILE_SHARE_READ | FILE_SHARE_WRITE;
 constexpr auto traverse = FILE_LIST_DIRECTORY | FILE_TRAVERSE;
+constexpr auto traverseWrite = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
 constexpr auto editable = GENERIC_READ | GENERIC_WRITE | DELETE;
 constexpr quint64 maximumAttachmentSize = 256 * 1024 * 1024;
+constexpr qsizetype kDigestChunkBytes = 65536;
+constexpr qsizetype kImportBufferBytes = 1024 * 1024;
+constexpr quint64 kMaxIntentBytes = 128 * 1024;
+constexpr quint64 kMaxMetadataBytes = 1024 * 1024;
+constexpr unsigned kMaxRetainedDepth = 128;
+constexpr int kDrivePrefixLength = 3;
+constexpr QStringView kLockFileName = u".lock";
+constexpr QStringView kPendingDirName = u".pending";
+constexpr QStringView kRetainedDirName = u".retained";
+constexpr QStringView kRetainedPrefix = u".retained/";
+constexpr QStringView kManifestFileName = u"manifest.json";
+constexpr QStringView kStageFileName = u"stage";
+constexpr QStringView kFallbackBackupSuffix = u".rf";
+constexpr QStringView kMarkdownExt = u"md";
+constexpr QStringView kMarkdownLongExt = u"markdown";
+constexpr QStringView kOriginalMarkdownName = u"original.md";
+constexpr QStringView kOriginalBinaryName = u"original.bin";
+constexpr QStringView kLotusDirName = u".lotus";
+constexpr QStringView kLotusSubpathNeedle = u"/.lotus/";
+constexpr QStringView kLotusSubpathTrim = u"/.lotus";
+constexpr QStringView kRecoveryDirName = u"recovery";
+constexpr QStringView kAttachmentStageRelPath = u".lotus/attachments";
+constexpr QStringView kAttachmentPartSuffix = u".part";
+constexpr QStringView kLegacyKbDirName = u".kb";
+constexpr QStringView kLegacyObsidianDirName = u".obsidian";
+constexpr QStringView kDatabaseMemoryPath = u":memory:";
+constexpr QStringView kDatabaseSuffixes[] = {u"", u"-wal", u"-shm", u"-journal"};
+
+#ifdef LOTUS_TEST_FAULT_INJECTION
+FaultHook g_faultHook = nullptr;
+
+bool checkFault(FaultPoint point, QString *error) {
+    return !g_faultHook || g_faultHook(point, error);
+}
+#endif
 
 QString uniqueName() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
@@ -53,7 +89,7 @@ bool writeAll(HANDLE file, QByteArrayView bytes, QString *error) {
 
 QByteArray digest(HANDLE file, QString *error) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    char buffer[65536];
+    char buffer[kDigestChunkBytes];
     for (quint64 offset = 0; ; ) {
         DWORD size{};
         if (!readAt(file, offset, buffer, sizeof(buffer), &size, error)) return {};
@@ -77,7 +113,7 @@ bool openJournal(const QString &directory, bool create, bool exclusive, Journal 
                  bool *missing = nullptr) {
     out->root = openDirectory(directory, create, error, missing);
     if (!out->root) return false;
-    out->lockFile = openAt(out->root.get(), QStringLiteral(".lock"), GENERIC_READ | GENERIC_WRITE,
+    out->lockFile = openAt(out->root.get(), kLockFileName.toString(), GENERIC_READ | GENERIC_WRITE,
         create ? OpenMode::openOrCreate : OpenMode::openExisting, pinned, false, error);
     Info lockInfo;
     if (!out->lockFile || !inspect(out->lockFile.get(), &lockInfo, error) ||
@@ -85,28 +121,30 @@ bool openJournal(const QString &directory, bool create, bool exclusive, Journal 
     if (lockInfo.links != 1) return fail(error, QStringLiteral("The recovery lock has multiple names"));
     if (!lock(out->lockFile.get(), exclusive, false, error)) return false;
     const auto disposition = create || exclusive ? OpenMode::openOrCreate : OpenMode::openExisting;
-    out->pending = openAt(out->root.get(), QStringLiteral(".pending"), traverse, disposition, pinned, true, error);
+    out->pending = openAt(out->root.get(), kPendingDirName.toString(), traverseWrite, disposition, pinned, true, error);
     if (!out->pending) return false;
     // An archive can complete its last rename before recreating an empty retained directory.
-    out->retained = openAt(out->root.get(), QStringLiteral(".retained"), traverse, disposition, pinned, true, error);
+    out->retained = openAt(out->root.get(), kRetainedDirName.toString(), traverseWrite, disposition, pinned, true, error);
     return bool(out->retained);
 }
 
 Transaction begin(const Journal &journal, QString *error) {
     auto name = uniqueName();
-    auto directory = openAt(journal.retained.get(), name, traverse, OpenMode::createNew, pinned, true, error);
+    auto directory = openAt(journal.retained.get(), name, traverseWrite, OpenMode::createNew, pinned, true, error);
     return {std::move(name), std::move(directory)};
 }
 
 QString transactionPath(const Journal &journal, const Transaction &transaction) {
-    return QDir(journal.root.path).filePath(QStringLiteral(".retained/") + transaction.name);
+    return QDir(journal.root.path).filePath(kRetainedPrefix + transaction.name);
 }
 
 bool finish(const Journal &journal, const Transaction &transaction, QString *error) {
     // The retained directory remains stationary while a previous editor holds its files open.
     const auto marker = openAt(journal.pending.get(), transaction.name, editable, OpenMode::openExisting, pinned, false, error);
-    return marker && winfile::rename(marker.get(), transaction.directory.get(), QStringLiteral("manifest.json"), error)
-        && flush(marker.get(), error);
+    return marker && winfile::rename(marker.get(), transaction.directory.get(), kManifestFileName.toString(), error)
+        && flush(marker.get(), error)
+        && flush(transaction.directory.get(), error)
+        && flush(journal.pending.get(), error);
 }
 
 bool transactionName(const QString &name) {
@@ -128,15 +166,16 @@ bool readIntent(const Journal &journal, const Transaction &transaction, QJsonObj
     const auto file = openAt(journal.pending.get(), transaction.name, GENERIC_READ, OpenMode::openExisting, pinned, false, error);
     if (!file) return false;
     QByteArray bytes;
-    if (!readAll(file.get(), 128 * 1024, &bytes, error)) return false;
+    if (!readAll(file.get(), kMaxIntentBytes, &bytes, error)) return false;
     *intent = QJsonDocument::fromJson(bytes).object();
     return true;
 }
 
 QString retainedName(const QString &path) {
     const auto extension = QFileInfo(path).suffix();
-    return extension.compare(u"md", Qt::CaseInsensitive) == 0 || extension.compare(u"markdown", Qt::CaseInsensitive) == 0
-        ? QStringLiteral("original.md") : QStringLiteral("original.bin");
+    return extension.compare(kMarkdownExt, Qt::CaseInsensitive) == 0
+        || extension.compare(kMarkdownLongExt, Qt::CaseInsensitive) == 0
+        ? kOriginalMarkdownName.toString() : kOriginalBinaryName.toString();
 }
 
 bool isPrivateBelow(const QString &root, const QString &path) {
@@ -152,7 +191,7 @@ bool allowRecovery(const QString &root, const QString &recovery, QString *error)
 bool containsForeignMetadata(const QString &path) {
     for (const auto &part : path.split(u'/', Qt::SkipEmptyParts)) {
         const auto folded = part.toCaseFolded();
-        if (folded == u".kb" || folded == u".obsidian") return true;
+        if (folded == kLegacyKbDirName || folded == kLegacyObsidianDirName) return true;
     }
     return false;
 }
@@ -173,7 +212,7 @@ bool replay(const QString &root, const Journal &journal, QString *preserved, QSt
             !within(journal.root.path, destination) && !containsForeignMetadata(destination)) {
             QString localError;
             const auto originalName = retainedName(destination);
-            auto stage = openAt(transaction.directory.get(), QStringLiteral("stage"), FILE_READ_ATTRIBUTES,
+            auto stage = openAt(transaction.directory.get(), kStageFileName.toString(), FILE_READ_ATTRIBUTES,
                 OpenMode::openExisting, shared, false, &localError);
             auto original = openAt(transaction.directory.get(), originalName, editable, OpenMode::openExisting, pinned, false, &localError);
             const auto parent = openParent(destination, false, &localError);
@@ -207,11 +246,11 @@ SaveResult publish(const QString &destination, const QString &recovery, bool ove
     }
     Journal journal;
     if (!openJournal(recoveryFull, true, true, &journal, error)) return result;
-    const auto target = openParent(full, true, error);
+    const auto target = openParent(full, true, error, nullptr, true);
     if (!target || !sameVolume(journal.root.get(), target.parent.get(), error)) return result;
     bool missing = false;
     auto original = openAt(target.parent.get(), target.name, overwrite ? editable : FILE_READ_ATTRIBUTES,
-        OpenMode::openExisting, pinned, false, error, &missing);
+        OpenMode::openExisting, shared, false, error, &missing);
     if (!original && !missing) return result;
     if (original && !overwrite) {
         fail(error, QStringLiteral("Destination already exists"));
@@ -229,7 +268,7 @@ SaveResult publish(const QString &destination, const QString &recovery, bool ove
     auto transaction = begin(journal, error);
     if (!transaction.directory) return result;
     result.preserved_path = transactionPath(journal, transaction);
-    auto stage = openAt(transaction.directory.get(), QStringLiteral("stage"), editable, OpenMode::createNew, pinned, false, error);
+    auto stage = openAt(transaction.directory.get(), kStageFileName.toString(), editable, OpenMode::createNew, shared, false, error);
     if (!stage) return result;
     if (bytes) {
         if (!writeAll(stage.get(), *bytes, error)) return result;
@@ -240,7 +279,7 @@ SaveResult publish(const QString &destination, const QString &recovery, bool ove
             fail(error, QStringLiteral("Attachment exceeds 256 MiB"));
             return result;
         }
-        QByteArray buffer(1024 * 1024, Qt::Uninitialized);
+        QByteArray buffer(kImportBufferBytes, Qt::Uninitialized);
         quint64 offset = 0;
         while (offset < before.size) {
             if (QThread::currentThread()->isInterruptionRequested()) {
@@ -264,6 +303,9 @@ SaveResult publish(const QString &destination, const QString &recovery, bool ove
         }
         if (!flush(stage.get(), error)) return result;
     }
+#ifdef LOTUS_TEST_FAULT_INJECTION
+    if (!checkFault(FaultPoint::AfterStageBeforeIntent, error)) return result;
+#endif
     Info parentInfo, stageInfo, originalInfo;
     if (!inspect(target.parent.get(), &parentInfo, error) || !inspect(stage.get(), &stageInfo, error) ||
         (original && !inspect(original.get(), &originalInfo, error))) return result;
@@ -271,20 +313,45 @@ SaveResult publish(const QString &destination, const QString &recovery, bool ove
         {QStringLiteral("destination"), full}, {QStringLiteral("parent"), fileId(parentInfo)},
         {QStringLiteral("stage"), fileId(stageInfo)}, {QStringLiteral("original"), fileId(originalInfo)}};
     if (!writeIntent(journal, transaction, intent, error)) return result;
+#ifdef LOTUS_TEST_FAULT_INJECTION
+    if (!checkFault(FaultPoint::AfterIntentBeforeLink, error)) return result;
+#endif
     const auto backup = retainedName(full);
     if (original && (!flush(original.get(), error) ||
-        !winfile::rename(original.get(), transaction.directory.get(), backup, error))) return result;
-    // Each rename is atomic, but replacement spans two name changes. Keep the original reachable
-    // in recovery throughout. A conflicting publication never removes a third party's new entry.
-    if (!winfile::rename(stage.get(), target.parent.get(), target.name, error)) {
-        if (original) {
-            QString rollback;
-            if (!winfile::rename(original.get(), target.parent.get(), target.name, &rollback) ||
-                !flush(original.get(), &rollback)) error->append(QStringLiteral(". Original retained: ") + rollback);
+        !winfile::link(original.get(), transaction.directory.get(), backup, error))) return result;
+#ifdef LOTUS_TEST_FAULT_INJECTION
+    if (!checkFault(FaultPoint::AfterLinkBeforeReplace, error)) return result;
+#endif
+    if (!original) {
+        if (!winfile::rename(stage.get(), target.parent.get(), target.name, error)) return result;
+    } else {
+        DWORD replaceCode = 0;
+        if (!winfile::replaceEx(stage.get(), target.parent.get(), target.name, error, &replaceCode)) {
+            if (replaceCode != ERROR_INVALID_PARAMETER && replaceCode != ERROR_NOT_SUPPORTED &&
+                replaceCode != ERROR_CALL_NOT_IMPLEMENTED) {
+                return result;
+            }
+            // Fallback for older NTFS/filter drivers that lack FileRenameInfoEx.
+            stage.reset();
+            original.reset();
+            const auto stagePath = QDir(transactionPath(journal, transaction)).filePath(kStageFileName.toString());
+            const auto fallbackBackup = QDir(transactionPath(journal, transaction)).filePath(backup + kFallbackBackupSuffix);
+            if (!winfile::replaceByPath(target.path(), stagePath, fallbackBackup, error)) return result;
+            stage = openAt(target.parent.get(), target.name, GENERIC_READ | GENERIC_WRITE,
+                OpenMode::openExisting, shared, false, error);
+            original = openAt(transaction.directory.get(), backup, GENERIC_READ,
+                OpenMode::openExisting, shared, false, error);
+            if (!stage || !original) return result;
         }
-        return result;
     }
+#ifdef LOTUS_TEST_FAULT_INJECTION
+    if (!checkFault(FaultPoint::AfterReplaceBeforeFinish, error)) return result;
+#endif
     if (!flush(stage.get(), error)) return result;
+#ifdef LOTUS_TEST_FAULT_INJECTION
+    if (!checkFault(FaultPoint::BeforeDirectoryFlush, error)) return result;
+#endif
+    if (!flush(target.parent.get(), error)) return result;
     if (original) {
         const auto retainedHash = digest(original.get(), error);
         if (retainedHash.isEmpty()) return result;
@@ -308,8 +375,9 @@ SaveResult changePath(const QString &sourcePath, const QString &destinationPath,
     const auto destination = remove ? source : absolutePath(destinationPath);
     const auto recovery = absolutePath(recoveryPath);
     if (!allowRecovery(root, recovery, error)) return result;
-    const auto attachmentStage = QDir(root).filePath(QStringLiteral(".lotus/attachments"));
-    const bool staged = !remove && within(attachmentStage, source) && source.endsWith(u".part", Qt::CaseInsensitive);
+    const auto attachmentStage = QDir(root).filePath(kAttachmentStageRelPath.toString());
+    const bool staged = !remove && within(attachmentStage, source)
+        && source.endsWith(kAttachmentPartSuffix, Qt::CaseInsensitive);
     if ((!staged && isPrivateBelow(root, source)) || isPrivateBelow(root, destination) ||
         within(recovery, source) || within(recovery, destination)) {
         fail(error, QStringLiteral("File operation escapes the vault or targets private metadata"));
@@ -318,14 +386,15 @@ SaveResult changePath(const QString &sourcePath, const QString &destinationPath,
     Journal journal;
     if (!openJournal(recovery, true, true, &journal, error) || !replay(root, journal, &result.preserved_path, error)) return result;
     bool missing = false;
-    const auto from = openParent(source, false, error, &missing);
+    const auto from = openParent(source, false, error, &missing, true);
     if (!from) { result.success = missing; return result; }
-    auto original = openAt(from.parent.get(), from.name, editable, OpenMode::openExisting, pinned, false, error, &missing);
+    auto original = openAt(from.parent.get(), from.name, editable, OpenMode::openExisting, shared, false, error, &missing);
     if (!original) { result.success = missing; return result; }
     if (!remove && source == destination) { result.success = flush(original.get(), error); return result; }
+    const bool caseOnly = !remove && source.compare(destination, Qt::CaseInsensitive) == 0;
     PinnedPath target;
     if (!remove) {
-        target = openParent(destination, true, error);
+        target = openParent(destination, true, error, nullptr, true);
         if (!target || !sameVolume(original.get(), target.parent.get(), error)) return result;
     }
     if (!sameVolume(original.get(), journal.root.get(), error)) return result;
@@ -339,8 +408,12 @@ SaveResult changePath(const QString &sourcePath, const QString &destinationPath,
     if (remove) {
         if (!winfile::rename(original.get(), transaction.directory.get(), backup, error)) return result;
     } else if (!winfile::link(original.get(), transaction.directory.get(), backup, error) ||
-        !winfile::rename(original.get(), target.parent.get(), target.name, error)) return result;
+        !(caseOnly ? winfile::replaceEx(original.get(), target.parent.get(), target.name, error)
+                   : winfile::rename(original.get(), target.parent.get(), target.name, error))) {
+        return result;
+    }
     if (!flush(original.get(), error)) return result;
+    if (remove ? !flush(from.parent.get(), error) : !flush(target.parent.get(), error)) return result;
     original.reset();
     if (!finish(journal, transaction, error)) return result;
     result.preserved_path.clear();
@@ -356,7 +429,7 @@ struct Inventory {
 };
 
 bool inspectRecords(HANDLE directory, const QString &prefix, Inventory *inventory, unsigned depth, QString *error) {
-    if (depth > 128) return fail(error, QStringLiteral("Retained directory nesting limit exceeded"));
+    if (depth > kMaxRetainedDepth) return fail(error, QStringLiteral("Retained directory nesting limit exceeded"));
     QStringList names;
     if (!entries(directory, &names, error)) return false;
     names.sort();
@@ -397,7 +470,7 @@ RecoveryArchiveReview review(const Journal &journal, const QString &root, const 
         fail(error, QStringLiteral("Archive destination must be outside the vault"));
         return review;
     }
-    if (isPrivateBelow(destination.left(3), destination)) {
+    if (isPrivateBelow(destination.left(kDrivePrefixLength), destination)) {
         fail(error, QStringLiteral("Archive destination targets private metadata"));
         return review;
     }
@@ -432,21 +505,27 @@ RecoveryArchiveReview review(const Journal &journal, const QString &root, const 
 }
 } // namespace
 
+#ifdef LOTUS_TEST_FAULT_INJECTION
+namespace winfile {
+void setFaultHook(FaultHook hook) { g_faultHook = hook; }
+} // namespace winfile
+#endif
+
 bool AtomicFile::prepareDatabase(const QString &path, QString *error) {
     if (error) error->clear();
-    if (path == u":memory:") return true;
+    if (path == kDatabaseMemoryPath) return true;
     const auto parent = openParent(path, true, error);
     if (!parent) return false;
-    for (const auto &suffix : {QString{}, QStringLiteral("-wal"), QStringLiteral("-shm"), QStringLiteral("-journal")}) {
+    for (const auto suffix : kDatabaseSuffixes) {
         bool missing = false;
-        const auto file = openAt(parent.parent.get(), parent.name + suffix, FILE_READ_ATTRIBUTES,
+        const auto file = openAt(parent.parent.get(), parent.name + suffix, FILE_READ_ATTRIBUTES | READ_CONTROL,
             OpenMode::openExisting, shared, false, error, &missing);
         if (!file) {
             if (missing) continue;
             return false;
         }
         Info info;
-        if (!inspect(file.get(), &info, error)) return false;
+        if (!inspect(file.get(), &info, error) || !ownedByCurrentUser(file.get(), error)) return false;
         if (info.links != 1) return fail(error, QStringLiteral("SQLite database or sidecar has multiple names"));
     }
     return true;
@@ -462,7 +541,7 @@ bool AtomicFile::readMetadata(const QString &path, QByteArray *bytes, QString *e
     if (!inspect(file.get(), &info, error) || !ownedByCurrentUser(file.get(), error)) return false;
     if (info.links != 1) return fail(error, QStringLiteral("Metadata file has multiple names"));
     QByteArray data;
-    if (!readAll(file.get(), 1024 * 1024, &data, error)) return false;
+    if (!readAll(file.get(), kMaxMetadataBytes, &data, error)) return false;
     *bytes = std::move(data);
     return true;
 }
@@ -470,10 +549,10 @@ bool AtomicFile::readMetadata(const QString &path, QByteArray *bytes, QString *e
 SaveResult AtomicFile::writeAtomic(const QString &dest_path, const QByteArray &data) {
     const auto path = absolutePath(dest_path);
     if (path.isEmpty()) return {false, QStringLiteral("Invalid Windows file path"), {}};
-    const auto metadata = path.indexOf(QStringLiteral("/.lotus/"), 0, Qt::CaseInsensitive);
-    const auto root = metadata >= 0 ? path.left(metadata + QStringLiteral("/.lotus").size())
-                                    : QDir(QFileInfo(path).path()).filePath(QStringLiteral(".lotus"));
-    return publish(path, QDir(root).filePath(QStringLiteral("recovery")), true, {}, &data);
+    const auto metadata = path.indexOf(kLotusSubpathNeedle, 0, Qt::CaseInsensitive);
+    const auto root = metadata >= 0 ? path.left(metadata + kLotusSubpathTrim.size())
+                                    : QDir(QFileInfo(path).path()).filePath(kLotusDirName.toString());
+    return publish(path, QDir(root).filePath(kRecoveryDirName.toString()), true, {}, &data);
 }
 
 SaveResult AtomicFile::writeAtomicPreserving(const QString &dest_path, const QByteArray &data,
@@ -574,12 +653,13 @@ SaveResult AtomicFile::archiveReviewed(const QString &allowed_root, const QStrin
     const auto bundle = openAt(to.parent.get(), to.name, traverse, OpenMode::createNew, pinned, true, &result.error_message);
     if (!bundle) return result;
     journal.retained.reset();
-    auto retained = openAt(journal.root.get(), QStringLiteral(".retained"), traverse | DELETE,
+    const auto retainedName = kRetainedDirName.toString();
+    auto retained = openAt(journal.root.get(), retainedName, traverse | DELETE,
         OpenMode::openExisting, pinned, true, &result.error_message);
-    if (!retained || !winfile::rename(retained.get(), bundle.get(), QStringLiteral(".retained"), &result.error_message)) return result;
+    if (!retained || !winfile::rename(retained.get(), bundle.get(), retainedName, &result.error_message)) return result;
     result.preserved_path = destination;
     retained.reset();
-    journal.retained = openAt(journal.root.get(), QStringLiteral(".retained"), traverse, OpenMode::openOrCreate,
+    journal.retained = openAt(journal.root.get(), retainedName, traverse, OpenMode::openOrCreate,
         pinned, true, &result.error_message);
     result.success = bool(journal.retained);
     return result;

@@ -526,6 +526,11 @@ VaultSearchResults Database::searchVault(const QString &db_path, const QString &
     if (db_path.isEmpty()) return results;
 
     // A connection and all its queries belong to the caller's worker thread.
+    QString error;
+    if (!core::AtomicFile::prepareDatabase(db_path, &error)) {
+        results.indexUnavailable = true;
+        return results;
+    }
     const auto connection = QStringLiteral("vault_search_%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const auto removeConnection = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
     auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
@@ -652,6 +657,8 @@ QList<NoteReference> Database::noteReferences(const QString &target, const QStri
 QList<NoteReference> Database::readNoteReferences(const QString &db_path, const QString &target,
                                                  const QStringList &names, const QList<SearchBuffer> &buffers,
                                                  const std::function<bool()> &cancelled) {
+    QString error;
+    if (!core::AtomicFile::prepareDatabase(db_path, &error)) return {};
     Database reader;
     reader.m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), reader.m_connection_name);
     reader.m_db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_OPEN_NOFOLLOW;QSQLITE_BUSY_TIMEOUT=250"));

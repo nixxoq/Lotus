@@ -1,6 +1,7 @@
 #include "core/vault.hpp"
 #include "core/windows_file.hpp"
 
+#include <QFileInfo>
 #include <QHash>
 
 namespace core {
@@ -8,13 +9,18 @@ namespace {
 using namespace winfile;
 constexpr auto readerSharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 constexpr auto directorySharing = FILE_SHARE_READ | FILE_SHARE_WRITE;
+constexpr char16_t kMarkdownExtension[] = u".md";
+constexpr char16_t kMarkdownLongExtension[] = u".markdown";
+constexpr char16_t kLegacyKbDir[] = u".kb";
+constexpr qsizetype kDrivePrefixLength = 3;
 
 QString pathKey(const QString &name) {
     return name.normalized(QString::NormalizationForm_C).toCaseFolded();
 }
 
 bool markdown(const QString &name) {
-    return name.endsWith(u".md", Qt::CaseInsensitive) || name.endsWith(u".markdown", Qt::CaseInsensitive);
+    return name.endsWith(QStringView(kMarkdownExtension), Qt::CaseInsensitive)
+        || name.endsWith(QStringView(kMarkdownLongExtension), Qt::CaseInsensitive);
 }
 
 void scan(HANDLE parent, const QString &prefix, bool notes, QStringList *files) {
@@ -51,13 +57,13 @@ QString Vault::name() const { return m_root_path.isEmpty() ? QString{} : QFileIn
 bool Vault::checkLegacyMetadata(QString *error_message) const {
     if (error_message) error_message->clear();
     if (!isOpen()) return winfile::fail(error_message, QStringLiteral("Cannot inspect a closed vault"));
-    for (const auto &part : m_root_path.mid(3).split(u'/', Qt::SkipEmptyParts))
+    for (const auto &part : m_root_path.mid(kDrivePrefixLength).split(u'/', Qt::SkipEmptyParts))
         if (winfile::metadataName(part)) return winfile::fail(error_message, QStringLiteral("A metadata directory cannot be opened as a Lotus vault"));
     const auto directory = winfile::openDirectory(m_root_path, false, error_message);
     QStringList names;
     if (!directory || !winfile::entries(directory.get(), &names, error_message)) return false;
     for (const auto &name : names) {
-        if (name.compare(u".kb", Qt::CaseInsensitive) == 0)
+        if (name.compare(kLegacyKbDir, Qt::CaseInsensitive) == 0)
             return winfile::fail(error_message, QStringLiteral("This folder contains legacy .kb data. Save or export pending edits with the previous application and prepare a clean folder for Lotus. Legacy data was left unchanged."));
     }
     return true;
@@ -104,8 +110,9 @@ bool Vault::resolvePath(const QString &relative_path, QString *absolute_path, QS
                     QStringLiteral("Case or Unicode path collision in the vault: %1").arg(part));
                 actual = name;
             }
-            if (!actual.isEmpty()) spelling = actual;
             const bool final = index + 1 == parts.size();
+            if (!actual.isEmpty() && (!final || actual.compare(part, Qt::CaseInsensitive) != 0 || actual == part))
+                spelling = actual;
             bool missing = false;
             QString directoryError;
             auto child = winfile::openAt(directory.get(), spelling, FILE_LIST_DIRECTORY | FILE_TRAVERSE,

@@ -276,7 +276,14 @@ struct PinnedDirectory {
     explicit operator bool() const { return !ancestors.empty(); }
 };
 
-inline PinnedDirectory openDirectory(const QString &path, bool create, QString *error, bool *missing = nullptr) {
+inline QString extendedPath(const QString &path) {
+    const auto native = QDir::toNativeSeparators(path);
+    if (native.isEmpty() || native.startsWith(u"\\\\?\\")) return native;
+    return QStringLiteral("\\\\?\\") + native;
+}
+
+inline PinnedDirectory openDirectory(const QString &path, bool create, QString *error, bool *missing = nullptr,
+                                     bool writable = false) {
     if (missing) *missing = false;
     const auto full = absolutePath(path);
     if (full.isEmpty()) {
@@ -290,7 +297,10 @@ inline PinnedDirectory openDirectory(const QString &path, bool create, QString *
     }
     const auto extended = std::wstring(L"\\\\?\\") + drive;
     constexpr auto sharing = FILE_SHARE_READ | FILE_SHARE_WRITE;
-    Handle root(CreateFileW(extended.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+    const auto parts = full.mid(3).split(u'/', Qt::SkipEmptyParts);
+    const DWORD rootAccess = FILE_LIST_DIRECTORY | FILE_TRAVERSE |
+        (writable && parts.isEmpty() ? (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES) : 0);
+    Handle root(CreateFileW(extended.c_str(), rootAccess,
         sharing, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (!root) {
         nativeFail(error, QStringLiteral("Cannot open Windows volume root"));
@@ -309,8 +319,11 @@ inline PinnedDirectory openDirectory(const QString &path, bool create, QString *
     }
     PinnedDirectory result{full, {}};
     result.ancestors.push_back(std::move(root));
-    for (const auto &part : full.mid(3).split(u'/', Qt::SkipEmptyParts)) {
-        auto next = openAt(result.get(), part, FILE_LIST_DIRECTORY | FILE_TRAVERSE,
+    for (qsizetype i = 0; i < parts.size(); ++i) {
+        const bool final = i + 1 == parts.size();
+        const ACCESS_MASK access = FILE_LIST_DIRECTORY | FILE_TRAVERSE |
+            (writable && final ? (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES) : 0);
+        auto next = openAt(result.get(), parts.at(i), access,
             create ? OpenMode::openOrCreate : OpenMode::openExisting, sharing, true, error, missing);
         if (!next) return {};
         result.ancestors.push_back(std::move(next));
@@ -325,14 +338,15 @@ struct PinnedPath {
     explicit operator bool() const { return bool(parent); }
 };
 
-inline PinnedPath openParent(const QString &path, bool create, QString *error, bool *missing = nullptr) {
+inline PinnedPath openParent(const QString &path, bool create, QString *error, bool *missing = nullptr,
+                             bool writable = false) {
     const auto full = absolutePath(path);
     if (full.size() <= 3) {
         fail(error, QStringLiteral("Invalid Windows file path: %1").arg(path));
         return {};
     }
     const auto slash = full.lastIndexOf(u'/');
-    return {openDirectory(full.left(qMax<qsizetype>(slash, 3)), create, error, missing), full.mid(slash + 1)};
+    return {openDirectory(full.left(qMax<qsizetype>(slash, 3)), create, error, missing, writable), full.mid(slash + 1)};
 }
 
 inline Handle openRegular(const QString &path, DWORD access, DWORD disposition, DWORD share,
@@ -419,6 +433,46 @@ inline bool rename(HANDLE file, HANDLE targetParent, const QString &name, QStrin
     if (failedCode) *failedCode = code;
     return nativeFail(error, QStringLiteral("Cannot publish %1 without replacing an existing file").arg(name), code);
 }
+
+inline bool replaceEx(HANDLE file, HANDLE targetParent, const QString &name, QString *error, DWORD *failedCode = nullptr) {
+    if (!validName(name)) return fail(error, QStringLiteral("Invalid replacement target"));
+    const auto length = DWORD(name.size() * sizeof(wchar_t));
+    const auto size = DWORD(qMax(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + length + sizeof(wchar_t)));
+    std::vector<quintptr> storage((size + sizeof(quintptr) - 1) / sizeof(quintptr), 0);
+    auto *request = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
+    constexpr DWORD flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+    std::memcpy(request, &flags, sizeof(flags));
+    request->RootDirectory = targetParent;
+    request->FileNameLength = length;
+    std::memcpy(request->FileName, name.utf16(), length);
+    if (SetFileInformationByHandle(file, FileRenameInfoEx, request, size)) return true;
+    const auto code = GetLastError();
+    if (failedCode) *failedCode = code;
+    return nativeFail(error, QStringLiteral("Cannot atomically replace %1").arg(name), code);
+}
+
+inline bool replaceByPath(const QString &destination, const QString &replacement, const QString &backup, QString *error) {
+    const auto destW = extendedPath(destination).toStdWString();
+    const auto replW = extendedPath(replacement).toStdWString();
+    const auto backW = backup.isEmpty() ? std::wstring{} : extendedPath(backup).toStdWString();
+    if (ReplaceFileW(destW.c_str(), replW.c_str(), backW.empty() ? nullptr : backW.c_str(),
+                     REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+        return true;
+    }
+    return nativeFail(error, QStringLiteral("Cannot replace %1").arg(destination));
+}
+
+#ifdef LOTUS_TEST_FAULT_INJECTION
+enum class FaultPoint {
+    AfterStageBeforeIntent,
+    AfterIntentBeforeLink,
+    AfterLinkBeforeReplace,
+    AfterReplaceBeforeFinish,
+    BeforeDirectoryFlush
+};
+using FaultHook = bool (*)(FaultPoint, QString *);
+void setFaultHook(FaultHook hook);
+#endif
 
 inline bool link(HANDLE file, HANDLE targetParent, const QString &name, QString *error) {
     if (!validName(name)) return fail(error, QStringLiteral("Invalid hard link target"));

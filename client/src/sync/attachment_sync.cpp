@@ -84,8 +84,8 @@ QString endpoint(const QUrl &url) {
     return normalized.toString(QUrl::FullyEncoded);
 }
 #ifdef Q_OS_WIN
-core::winfile::PinnedDirectory directory(const QString &path, bool create, QString *error) {
-    return core::winfile::openDirectory(path, create, error);
+core::winfile::PinnedDirectory directory(const QString &path, bool create, QString *error, bool writable = false) {
+    return core::winfile::openDirectory(path, create, error, nullptr, writable);
 }
 NativeFd regular(const QString &path, OpenMode mode, bool createParents, QString *error) {
     auto file = core::winfile::openRegular(path,
@@ -446,7 +446,11 @@ struct AttachmentSync::Impl {
                 return recordError(r, "Local path has independent bytes; download is blocked", error);
             // Publication may have succeeded immediately before a failed local SQLite acknowledgement.
             if (!flushFile(destination.fd, error)) return false;
+#ifdef Q_OS_WIN
+            Descriptor parent(directory(QFileInfo(absolute).absolutePath(), false, error, true));
+#else
             Descriptor parent(directory(QFileInfo(absolute).absolutePath(), false, error));
+#endif
             if (!parent.valid() || !flushFile(parent.fd, error)) return nativeFail(error, "Cannot sync published directory");
             r.status.state = "published"; r.status.offset = size; r.status.error.clear();
             return save(r, error);
@@ -529,7 +533,11 @@ bool AttachmentSync::open(QString *error) {
     if (m->db.isOpen()) return m->binding(error);
     if (!m->vault.isOpen() || QUuid(m->remote).isNull() || !m->transport) return fail(error, "Invalid attachment vault or transport");
     m->metadata = m->vault.rootPath()+"/.lotus/attachments";
+#ifdef Q_OS_WIN
+    Descriptor storage(directory(m->metadata, true, error, true));
+#else
     Descriptor storage(directory(m->metadata, true, error));
+#endif
     if (!storage.valid()) return false;
 #ifdef Q_OS_WIN
     if (!core::winfile::ownedByCurrentUser(storage.fd, error) || !flushFile(storage.fd, error))
