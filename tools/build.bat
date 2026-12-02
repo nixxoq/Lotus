@@ -6,7 +6,7 @@ if not exist "%LOTUS_VSWHERE%" (
   echo Visual Studio 2022 C++ Build Tools are required. 1>&2
   exit /b 1
 )
-for /f "usebackq tokens=*" %%i in (`"%LOTUS_VSWHERE%" -latest -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "LOTUS_VS_ROOT=%%i"
+for /f "usebackq tokens=*" %%i in (`""%LOTUS_VSWHERE%" -latest -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath"`) do set "LOTUS_VS_ROOT=%%i"
 if not defined LOTUS_VS_ROOT (
   echo Cannot find the Visual Studio 2022 x64 C++ toolchain. 1>&2
   exit /b 1
