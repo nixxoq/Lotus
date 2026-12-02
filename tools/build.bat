@@ -20,8 +20,10 @@ if not defined LOTUS_VS_ROOT (
   echo Cannot find the Visual Studio 2022 x64 C++ toolchain. 1>&2
   exit /b 1
 )
+set "LOTUS_SAVED_VCPKG=%VCPKG_ROOT%"
 call "%LOTUS_VS_ROOT%\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44
 if errorlevel 1 exit /b %errorlevel%
+if defined LOTUS_SAVED_VCPKG set "VCPKG_ROOT=%LOTUS_SAVED_VCPKG%"
 :build
 powershell.exe -NoLogo -NoProfile -File "%~dp0build.ps1" %*
 exit /b %errorlevel%
