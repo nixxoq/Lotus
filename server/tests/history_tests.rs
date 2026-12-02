@@ -1,3 +1,5 @@
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -7,7 +9,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 use lotus_server::{
     api::{AppState, create_router},
-    config::ServerConfig,
     crypto::token::{TokenClaims, create_session_token},
     db::{
         Database,
@@ -61,7 +62,7 @@ fn actor(state: &AppState, username: &str) -> (Uuid, String) {
 }
 
 fn fixture(db: Database) -> (Router, AppState, Uuid, Uuid, String) {
-    let state = AppState::new(db, ServerConfig::for_testing());
+    let state = AppState::new(db, support::test_config());
     let (owner, token) = actor(&state, "owner");
     let vault = Uuid::new_v4();
     state
@@ -218,7 +219,7 @@ async fn resumes_exact_markdown_after_restart_and_ack_loss() {
         );
         (doc, token)
     };
-    let app = create_router(AppState::new(path.open(), ServerConfig::for_testing()));
+    let app = create_router(AppState::new(path.open(), support::test_config()));
     let (status, resume) =
         json_request(&app, &token, "POST", &revisions(document), start.clone()).await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -521,7 +522,7 @@ async fn invalid_final_bytes_never_publish_and_can_be_retried_with_the_right_byt
 #[tokio::test]
 async fn compacting_the_sync_log_does_not_touch_published_history() {
     let (_, mut state, _, vault, token) = fixture(Database::open_in_memory().unwrap());
-    let mut config = ServerConfig::for_testing();
+    let mut config = support::test_config();
     config.sync_prune = true;
     state.config = std::sync::Arc::new(config);
     let app = create_router(state);

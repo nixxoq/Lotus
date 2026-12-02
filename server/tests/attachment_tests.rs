@@ -1,3 +1,5 @@
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -6,7 +8,6 @@ use axum::{
 use http_body_util::BodyExt;
 use lotus_server::{
     api::{AppState, create_router},
-    config::ServerConfig,
     crypto::token::{TokenClaims, create_session_token},
     db::{Database, User, Vault},
 };
@@ -33,7 +34,7 @@ fn token(state: &AppState, user: Uuid) -> String {
     .unwrap()
 }
 fn state(db: Database) -> AppState {
-    AppState::new(db, ServerConfig::for_testing())
+    AppState::new(db, support::test_config())
 }
 fn fixture(db: Database) -> (Router, AppState, String) {
     let state = state(db);

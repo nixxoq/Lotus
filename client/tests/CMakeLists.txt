@@ -5,15 +5,55 @@ target_include_directories(test_rust_link PRIVATE ../include ../../shared/ffi/in
 add_test(NAME test_rust_link COMMAND test_rust_link)
 
 if(WIN32)
-    # Unix syscall fault fixtures and Linux server subprocesses are tested on Linux.
-    foreach(name test_preview test_command_palette test_markdown_links test_http_transport)
+    # Unix syscall --wrap fault fixtures and Linux server subprocesses are tested on Linux.
+    foreach(name test_preview test_command_palette test_markdown_links test_http_transport
+                 test_watcher test_fts_sync test_graph test_migration test_credentials test_workspace)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE client_core Qt6::Test)
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endforeach()
-    add_executable(test_windows_storage test_windows_storage.cpp)
-    target_link_libraries(test_windows_storage PRIVATE client_core Qt6::Test)
+    add_executable(test_sync test_sync.cpp)
+    target_include_directories(test_sync PRIVATE ../include ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/ffi/include)
+    target_link_libraries(test_sync PRIVATE client_core Qt6::Test Threads::Threads)
+    add_test(NAME test_sync COMMAND test_sync)
+    set_tests_properties(test_sync PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_library(sample_plugin MODULE sample_plugin.c)
+    target_include_directories(sample_plugin PRIVATE ../include)
+    add_executable(test_plugin test_plugin.cpp)
+    target_include_directories(test_plugin PRIVATE ../include)
+    target_compile_definitions(test_plugin PRIVATE SAMPLE_PLUGIN_PATH="$<TARGET_FILE:sample_plugin>")
+    target_link_libraries(test_plugin PRIVATE client_core Qt6::Core Qt6::Test)
+    add_dependencies(test_plugin sample_plugin)
+    add_test(NAME test_plugin COMMAND test_plugin)
+    set_tests_properties(test_plugin PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(test_roundtrip test_roundtrip.cpp)
+    target_include_directories(test_roundtrip PRIVATE ../include)
+    target_compile_definitions(test_roundtrip PRIVATE TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+    target_link_libraries(test_roundtrip PRIVATE client_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)
+    add_test(NAME test_roundtrip COMMAND test_roundtrip)
+    set_tests_properties(test_roundtrip PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(test_windows_storage
+        test_windows_storage.cpp
+        ../src/core/app_paths.cpp
+        ../src/core/atomic_file_windows.cpp
+        ../src/core/vault_windows.cpp
+        ../src/sync/credential_store_windows.cpp
+        ../src/sync/uri_handler_windows.cpp
+    )
+    target_include_directories(test_windows_storage PRIVATE ../include)
+    target_compile_definitions(test_windows_storage PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _WIN32_WINNT=0x0A00
+        WINVER=0x0A00
+        LOTUS_TEST_FAULT_INJECTION
+    )
+    target_compile_options(test_windows_storage PRIVATE /utf-8)
+    target_link_libraries(test_windows_storage PRIVATE Qt6::Core Qt6::Test advapi32 crypt32)
     add_test(NAME test_windows_storage COMMAND test_windows_storage)
     return()
 endif()

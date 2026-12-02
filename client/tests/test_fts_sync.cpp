@@ -152,8 +152,14 @@ void TestFtsSync::vaultSearchDoesNotCreateOrFollowAnIndex() {
     QVERIFY(indexer::Database::searchVault(missing, QStringLiteral("check"), {}).indexUnavailable);
     QVERIFY(!QFile::exists(missing));
     const auto link = m_temp_dir.filePath(QStringLiteral("linked.db"));
+#ifdef Q_OS_WIN
+    if (QFile::link(m_db_path, link)) {
+        QVERIFY(indexer::Database::searchVault(link, QStringLiteral("check"), {}).indexUnavailable);
+    }
+#else
     QVERIFY(QFile::link(m_db_path, link));
     QVERIFY(indexer::Database::searchVault(link, QStringLiteral("check"), {}).indexUnavailable);
+#endif
 }
 
 void TestFtsSync::testUpdateSyncAndStaleTermRemoval() {

@@ -2,7 +2,9 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QTemporaryDir>
+#ifndef Q_OS_WIN
 #include <sys/stat.h>
+#endif
 
 #include "core/byte_preservation.hpp"
 #include "core/atomic_file.hpp"
@@ -196,6 +198,9 @@ void TestRoundtrip::testInvalidUtf8ReadOnly() {
 }
 
 void TestRoundtrip::testAtomicSavePreservesPermissions() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX permission bits are tested on Linux; Windows DACL inheritance is tested in test_windows_storage");
+#else
     QString test_file = copyFixtureToTemp(QStringLiteral("fixture_bom.md"));
 
     // Set specific mode: 0640 (rw-r-----)
@@ -217,6 +222,7 @@ void TestRoundtrip::testAtomicSavePreservesPermissions() {
     mode_t mode_after = st_after.st_mode & 0777;
 
     QCOMPARE(mode_after, static_cast<mode_t>(0640));
+#endif
 }
 
 void TestRoundtrip::testAtomicSaveRejectsSymlinks() {
@@ -225,7 +231,13 @@ void TestRoundtrip::testAtomicSaveRejectsSymlinks() {
     const QString target = directory.filePath(QStringLiteral("target.md"));
     const QString link = directory.filePath(QStringLiteral("link.md"));
     QVERIFY(core::AtomicFile::writeAtomic(target, QByteArray("original")).success);
+#ifdef Q_OS_WIN
+    if (!QFile::link(target, link)) {
+        QSKIP("Symlink creation requires elevated privileges on this Windows host");
+    }
+#else
     QVERIFY(QFile::link(target, link));
+#endif
     const auto result = core::AtomicFile::writeAtomic(link, QByteArray("replacement"));
     QVERIFY(!result.success);
     QVERIFY(!result.error_message.isEmpty());
@@ -278,12 +290,22 @@ void TestRoundtrip::testVaultRejectsUnsafePaths() {
         QVERIFY2(vault.absolutePath(path).isEmpty(), qPrintable(path));
     }
     QVERIFY(vault.relativePath(root.path() + QStringLiteral("-sibling/note.md")).isEmpty());
+    QVERIFY(core::AtomicFile::writeAtomic(outside.filePath(QStringLiteral("external.md")), QByteArray("outside")).success);
+#ifdef Q_OS_WIN
+    if (QFile::link(outside.path(), root.filePath(QStringLiteral("link")))) {
+        QVERIFY(vault.absolutePath(QStringLiteral("link/note.md")).isEmpty());
+    }
+    if (QFile::link(outside.filePath(QStringLiteral("external.md")), root.filePath(QStringLiteral("linked.md")))) {
+        QVERIFY(vault.absolutePath(QStringLiteral("linked.md")).isEmpty());
+        QVERIFY(!vault.scanMarkdownFiles().contains(QStringLiteral("linked.md")));
+    }
+#else
     QVERIFY(QFile::link(outside.path(), root.filePath(QStringLiteral("link"))));
     QVERIFY(vault.absolutePath(QStringLiteral("link/note.md")).isEmpty());
-    QVERIFY(core::AtomicFile::writeAtomic(outside.filePath(QStringLiteral("external.md")), QByteArray("outside")).success);
     QVERIFY(QFile::link(outside.filePath(QStringLiteral("external.md")), root.filePath(QStringLiteral("linked.md"))));
     QVERIFY(vault.absolutePath(QStringLiteral("linked.md")).isEmpty());
     QVERIFY(!vault.scanMarkdownFiles().contains(QStringLiteral("linked.md")));
+#endif
 }
 
 void TestRoundtrip::testVaultUnicodeCollisions() {

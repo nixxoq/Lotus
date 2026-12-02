@@ -1,4 +1,6 @@
 #include "ui/main_window.hpp"
+#include "loopback_sync_server.hpp"
+#include "sync/http_transport.hpp"
 #include "sync/sync_engine.hpp"
 #include "sync/checkpoint_recovery.hpp"
 
@@ -55,10 +57,11 @@ static bool receive(ui::MainWindow &window, const QString &id, const QString &te
     auto remote = lotus_sync::SynchronizedDocument::create(230);
     remote.applyUpdate({baseline.begin(), baseline.end()});
     const auto delta = remote.replaceText(text.toStdString());
-    auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
+    lotus_sync::test::LoopbackSyncServer server;
+    auto transport = std::make_shared<lotus_sync::HttpSyncTransport>(server.url(), 5000);
     if (!window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1)) return false;
-    transport->addRemoteDelta(id, remote.clientId(), 1, bytes(delta));
-    if (corrupt) transport->addRemoteDelta(id, remote.clientId(), 2, QByteArray("invalid CRDT update"));
+    server.addRemoteDelta(id, remote.clientId(), 1, bytes(delta));
+    if (corrupt) server.addRemoteDelta(id, remote.clientId(), 2, QByteArray("invalid CRDT update"));
     auto target = lotus_sync::SynchronizedDocument::create(231);
     target.applyUpdate({baseline.begin(), baseline.end()});
     lotus_sync::SyncEngine engine(window.changeQueue(), transport);

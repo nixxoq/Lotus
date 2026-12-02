@@ -232,7 +232,11 @@ private slots:
         QVERIFY(image.save(root.filePath("assets/image.png")));
         QVERIFY(image.save(outside.filePath("outside.png")));
         QVERIFY(image.save(root.filePath(".lotus/private.png")));
+#ifdef Q_OS_WIN
+        (void)QFile::link(outside.filePath("outside.png"), root.filePath("assets/linked.png"));
+#else
         QVERIFY(QFile::link(outside.filePath("outside.png"), root.filePath("assets/linked.png")));
+#endif
         struct PreviewProbe : ui::VaultPreviewBrowser { using VaultPreviewBrowser::loadResource; } browser;
         browser.setNote(root.path(), "note.md");
         const auto resource = browser.loadResource(QTextDocument::ImageResource, QUrl("lotus-note:///assets%2Fimage.png"));

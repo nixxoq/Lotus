@@ -1,9 +1,10 @@
-use lotus_server::crypto::device::{
-    generate_test_keypair, sign_message, verify_device_signature, verify_device_signature_hex,
-};
+mod support;
+
+use lotus_server::crypto::device::{verify_device_signature, verify_device_signature_hex};
 use lotus_server::crypto::password::{hash_password, verify_password};
 use lotus_server::crypto::token::{TokenClaims, create_session_token, verify_session_token};
 use lotus_server::error::ServerError;
+use support::{generate_test_keypair, sign_message};
 use uuid::Uuid;
 
 #[test]

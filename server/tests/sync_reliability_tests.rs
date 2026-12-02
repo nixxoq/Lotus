@@ -1,3 +1,5 @@
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -6,7 +8,6 @@ use axum::{
 use http_body_util::BodyExt;
 use lotus_server::{
     api::{AppState, create_router},
-    config::ServerConfig,
     crypto::token::{TokenClaims, create_session_token},
     db::{
         Database,
@@ -21,7 +22,7 @@ fn fixture() -> (Router, AppState, Uuid, Uuid, String) {
     fixture_database(Database::open_in_memory().unwrap())
 }
 fn fixture_database(db: Database) -> (Router, AppState, Uuid, Uuid, String) {
-    let state = AppState::new(db, ServerConfig::for_testing());
+    let state = AppState::new(db, support::test_config());
     let owner = Uuid::new_v4();
     let vault = Uuid::new_v4();
     state
@@ -591,7 +592,7 @@ async fn chunked_transfer_survives_database_reopen_and_download_is_bounded() {
     drop(state);
     let state = AppState::new(
         Database::open(path.to_str().unwrap()).unwrap(),
-        ServerConfig::for_testing(),
+        support::test_config(),
     );
     let app = create_router(state.clone());
     assert_eq!(
@@ -708,7 +709,7 @@ async fn chunked_transfer_survives_database_reopen_and_download_is_bounded() {
     drop(state);
     let state = AppState::new(
         Database::open(path.to_str().unwrap()).unwrap(),
-        ServerConfig::for_testing(),
+        support::test_config(),
     );
     let app = create_router(state.clone());
     let (status, retry) = call(

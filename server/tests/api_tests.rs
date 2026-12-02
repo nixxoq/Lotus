@@ -1,3 +1,5 @@
+mod support;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use base64::Engine;
@@ -9,14 +11,14 @@ use lotus_server::api::models::{
 };
 use lotus_server::api::{AppState, create_router};
 use lotus_server::config::ServerConfig;
-use lotus_server::crypto::device::{generate_test_keypair, sign_message};
 use lotus_server::db::Database;
 use serde_json::json;
+use support::{generate_test_keypair, sign_message, test_config};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 async fn test_app() -> axum::Router {
-    let config = ServerConfig::for_testing();
+    let config = test_config();
     let db = Database::open_in_memory().expect("In-memory db creation failed");
     let state = AppState::new(db, config);
     create_router(state)
@@ -1157,7 +1159,7 @@ async fn test_client_ip_endpoint_integration_with_connect_info() {
     use axum::extract::ConnectInfo;
     use std::net::SocketAddr;
 
-    let mut config = ServerConfig::for_testing();
+    let mut config = test_config();
     config.trusted_proxies = vec!["10.0.0.1".parse().unwrap()];
     let db = Database::open_in_memory().expect("In-memory db creation failed");
     let state = AppState::new(db, config);

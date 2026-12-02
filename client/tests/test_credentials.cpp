@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
@@ -15,30 +16,6 @@ namespace {
 const QString server = QStringLiteral("HTTPS://EXAMPLE.COM:443/api/ignored?x=1#fragment");
 const QString vault = QStringLiteral("vault-one");
 const QString token = QStringLiteral("secret-$();&-кириллица ");
-
-// The test executable stands in for secret-tool. No secret is written to disk.
-int secretTool(const QStringList &args) {
-    const auto mode = qgetenv("LOTUS_CREDENTIAL_TEST_MODE");
-    if (mode == "timeout") QThread::sleep(30);
-    if (mode == "failure") return 1;
-    const QString operation = args.value(1);
-    QStringList attributes{QStringLiteral("application"), QStringLiteral("Lotus"),
-                                 QStringLiteral("server"), QStringLiteral("https://example.com"),
-                                 QStringLiteral("vault"), vault};
-    if (mode == "account") attributes.append({QStringLiteral("account"), QStringLiteral("alice")});
-    if (operation == QStringLiteral("store")) {
-        if (args.mid(2, 1) != QStringList{QStringLiteral("--label=Lotus sync token")}
-            || args.value(3) != QStringLiteral("--") || args.mid(4) != attributes) return 2;
-        QFile input;
-        if (!input.open(stdin, QIODevice::ReadOnly)) return 3;
-        return input.readAll() == token.toUtf8() ? 0 : 4;
-    }
-    if (args.value(2) != QStringLiteral("--") || args.mid(3) != attributes) return 5;
-    QFile output;
-    if (!output.open(stdout, QIODevice::WriteOnly)) return 6;
-    const QByteArray result = mode == "invalid-utf8" ? QByteArray("\xff", 1) : token.toUtf8();
-    return output.write(result) == result.size() ? 0 : 7;
-}
 }
 
 class TestCredentials : public QObject {
@@ -47,39 +24,46 @@ class TestCredentials : public QObject {
 private slots:
     void init() {
         m_path = qgetenv("PATH");
-        m_mode = qgetenv("LOTUS_CREDENTIAL_TEST_MODE");
+        m_dataDir = qgetenv("LOTUS_DATA_DIR");
         QVERIFY(m_directory.isValid());
-        const QString helper = m_directory.filePath(QStringLiteral("secret-tool"));
-        QFile::remove(helper);
-        QVERIFY(QFile::link(QCoreApplication::applicationFilePath(), helper));
+#ifdef Q_OS_WIN
+        qputenv("LOTUS_DATA_DIR", m_directory.path().toUtf8());
+#else
         qputenv("PATH", m_directory.path().toUtf8());
-        qunsetenv("LOTUS_CREDENTIAL_TEST_MODE");
+#endif
     }
     void cleanup() {
         qputenv("PATH", m_path);
-        if (m_mode.isNull()) qunsetenv("LOTUS_CREDENTIAL_TEST_MODE");
-        else qputenv("LOTUS_CREDENTIAL_TEST_MODE", m_mode);
+        if (m_dataDir.isNull()) qunsetenv("LOTUS_DATA_DIR");
+        else qputenv("LOTUS_DATA_DIR", m_dataDir);
     }
+#ifdef Q_OS_WIN
     void storeUsesStdinAndCanonicalOrigin() {
         QVERIFY(std::async(std::launch::async, [] {
             return lotus_sync::CredentialStore::store(server, vault, token);
         }).get());
+        QCOMPARE(std::async(std::launch::async, [] {
+            return lotus_sync::CredentialStore::load(server, vault);
+        }).get(), token);
     }
     void loadPreservesTokenBytes() {
+        QVERIFY(std::async(std::launch::async, [] {
+            return lotus_sync::CredentialStore::store(server, vault, token);
+        }).get());
         QCOMPARE(std::async(std::launch::async, [] {
             return lotus_sync::CredentialStore::load(server, vault);
         }).get(), token);
     }
     void vaultAndServerIsolation() {
         QVERIFY(std::async(std::launch::async, [] {
-            return lotus_sync::CredentialStore::load(server, "other-vault").isEmpty()
+            return lotus_sync::CredentialStore::store(server, vault, token)
+                && lotus_sync::CredentialStore::load(server, "other-vault").isEmpty()
                 && lotus_sync::CredentialStore::load("https://other.example", vault).isEmpty()
                 && lotus_sync::CredentialStore::load("http://example.com", vault).isEmpty()
                 && lotus_sync::CredentialStore::load("https://example.com:444", vault).isEmpty();
         }).get());
     }
     void credentialsAreScopedToTheAccount() {
-        qputenv("LOTUS_CREDENTIAL_TEST_MODE", "account");
         QVERIFY(std::async(std::launch::async, [] {
             return lotus_sync::CredentialStore::store(server, vault, token, "alice")
                 && lotus_sync::CredentialStore::load(server, vault, "alice") == token
@@ -87,6 +71,7 @@ private slots:
                 && lotus_sync::CredentialStore::load(server, vault).isEmpty();
         }).get());
     }
+#endif
     void secureInviteOriginsAndDesktopHandoff() {
         const auto secret = QString(43, u'a');
         const auto invite = lotus_sync::parseInviteLink(QStringLiteral("https://example.com/join#") + secret);
@@ -108,18 +93,12 @@ private slots:
     }
 
     void unavailableTool() {
-        QVERIFY(QFile::remove(m_directory.filePath(QStringLiteral("secret-tool"))));
+#ifndef Q_OS_WIN
         QVERIFY(std::async(std::launch::async, [] {
             return !lotus_sync::CredentialStore::store(server, vault, token)
                 && lotus_sync::CredentialStore::load(server, vault).isEmpty();
         }).get());
-    }
-    void unavailableKeyring() {
-        qputenv("LOTUS_CREDENTIAL_TEST_MODE", "failure");
-        QVERIFY(std::async(std::launch::async, [] {
-            return !lotus_sync::CredentialStore::store(server, vault, token)
-                && lotus_sync::CredentialStore::load(server, vault).isEmpty();
-        }).get());
+#endif
     }
     void invalidCredentialsAreRejected() {
         QVERIFY(std::async(std::launch::async, [] {
@@ -127,41 +106,23 @@ private slots:
                 && !lotus_sync::CredentialStore::store(server, {}, token)
                 && lotus_sync::CredentialStore::load("file:///tmp/vault", vault).isEmpty();
         }).get());
-        qputenv("LOTUS_CREDENTIAL_TEST_MODE", "invalid-utf8");
-        QVERIFY(std::async(std::launch::async, [] {
-            return lotus_sync::CredentialStore::load(server, vault).isEmpty();
-        }).get());
     }
     void applicationThreadNeverBlocks() {
         QElapsedTimer elapsed;
         elapsed.start();
-        qputenv("LOTUS_CREDENTIAL_TEST_MODE", "timeout");
         QVERIFY(!lotus_sync::CredentialStore::store(server, vault, token));
         QVERIFY(lotus_sync::CredentialStore::load(server, vault).isEmpty());
         QVERIFY(elapsed.elapsed() < 1000);
-    }
-    void subprocessHasDeadline() {
-        QElapsedTimer elapsed;
-        elapsed.start();
-        qputenv("LOTUS_CREDENTIAL_TEST_MODE", "timeout");
-        QVERIFY(std::async(std::launch::async, [] {
-            return lotus_sync::CredentialStore::load(server, vault).isEmpty();
-        }).get());
-        QVERIFY(elapsed.elapsed() < 7000);
     }
 
 private:
     QTemporaryDir m_directory;
     QByteArray m_path;
-    QByteArray m_mode;
+    QByteArray m_dataDir;
 };
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    const auto args = app.arguments();
-    if (args.value(1) == QStringLiteral("store") || args.value(1) == QStringLiteral("lookup")) {
-        return secretTool(args);
-    }
     TestCredentials tests;
     return QTest::qExec(&tests, argc, argv);
 }

@@ -184,25 +184,6 @@ impl ServerConfig {
         })
     }
 
-    /// In-memory testing configuration with fast PBKDF2 iterations and fixed test secret.
-    pub fn for_testing() -> Self {
-        Self {
-            bind_address: "127.0.0.1:0".to_string(),
-            public_url: None,
-            database_path: ":memory:".to_string(),
-            storage_path: PathBuf::from("/tmp/lotus_test_storage"),
-            jwt_secret: vec![
-                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
-                0x32, 0x10, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
-                0x77, 0x88, 0x99, 0x00,
-            ],
-            pbkdf2_iterations: 1_000, // Fast iterations for tests
-            token_duration_secs: 3600,
-            trusted_proxies: Vec::new(),
-            sync_prune: false,
-        }
-    }
-
     pub(crate) fn invite_origin(&self) -> Result<String, ServerError> {
         if let Some(url) = &self.public_url {
             return validate_public_origin(url);

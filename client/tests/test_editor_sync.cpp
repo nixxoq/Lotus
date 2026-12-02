@@ -1,6 +1,8 @@
 #include "ui/main_window.hpp"
 #include "ui/live_preview.hpp"
 #include "core/byte_preservation.hpp"
+#include "loopback_sync_server.hpp"
+#include "sync/http_transport.hpp"
 #include "sync/sync_engine.hpp"
 
 #include <QFile>
@@ -663,9 +665,10 @@ private slots:
         auto merged = lotus_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
-        auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
+        lotus_sync::test::LoopbackSyncServer server;
+        auto transport = std::make_shared<lotus_sync::HttpSyncTransport>(server.url(), 5000);
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
-        transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
+        server.addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
         lotus_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, merged));
         const int pending = window.changeQueue().pendingCount();
@@ -703,9 +706,10 @@ private slots:
         auto merged = lotus_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         merged.applyUpdate({local.begin(), local.end()});
-        auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
+        lotus_sync::test::LoopbackSyncServer server;
+        auto transport = std::make_shared<lotus_sync::HttpSyncTransport>(server.url(), 5000);
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
-        transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
+        server.addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
         lotus_sync::SyncEngine engine(window.changeQueue(), transport);
         QVERIFY(engine.pullAndApplyRemoteDeltas(id, merged));
         QVERIFY(QMetaObject::invokeMethod(&window, "onRemoteDeltasApplied", Q_ARG(QString, id)));
@@ -787,9 +791,10 @@ private slots:
         auto cursor = window.editor()->textCursor();
         cursor.movePosition(QTextCursor::End);
         cursor.insertText(QString::fromUtf8(" локально 🚀"));
-        auto transport = std::make_shared<lotus_sync::MockSyncTransport>();
+        lotus_sync::test::LoopbackSyncServer server;
+        auto transport = std::make_shared<lotus_sync::HttpSyncTransport>(server.url(), 5000);
         QVERIFY(window.changeQueue().confirmRemoteDocument(id, id, QStringLiteral("vault"), 1));
-        transport->addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
+        server.addRemoteDelta(id, remote.clientId(), 1, snapshot(remote));
         auto persisted = lotus_sync::SynchronizedDocument::create(904);
         const auto local = window.changeQueue().getDocumentSnapshot(id);
         persisted.applyUpdate(std::vector<uint8_t>(local.begin(), local.end()));

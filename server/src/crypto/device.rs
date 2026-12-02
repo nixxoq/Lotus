@@ -1,6 +1,5 @@
 use crate::error::ServerError;
-use ring::rand::SystemRandom;
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ring::signature::{ED25519, UnparsedPublicKey};
 
 /// Verifies an Ed25519 digital signature against a message and 32-byte public key.
 pub fn verify_device_signature(
@@ -39,27 +38,4 @@ pub fn verify_device_signature_hex(
         .map_err(|e| ServerError::Crypto(format!("Invalid hex for signature: {e}")))?;
 
     verify_device_signature(&pubkey_bytes, message, &sig_bytes)
-}
-
-/// Generates a test Ed25519 keypair and returns `(public_key_bytes, pkcs8_document)`.
-/// Useful for unit and integration testing of device authentication.
-pub fn generate_test_keypair() -> Result<(Vec<u8>, Vec<u8>), ServerError> {
-    let rng = SystemRandom::new();
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
-        .map_err(|e| ServerError::Crypto(format!("Failed to generate Ed25519 keypair: {e}")))?;
-
-    let key_pair = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref())
-        .map_err(|e| ServerError::Crypto(format!("Failed to parse generated PKCS#8 key: {e}")))?;
-
-    let pubkey = key_pair.public_key().as_ref().to_vec();
-    Ok((pubkey, pkcs8.as_ref().to_vec()))
-}
-
-/// Signs a message using a PKCS#8 Ed25519 private key.
-pub fn sign_message(pkcs8_bytes: &[u8], message: &[u8]) -> Result<Vec<u8>, ServerError> {
-    let key_pair = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8_bytes)
-        .map_err(|e| ServerError::Crypto(format!("Failed to parse PKCS#8 private key: {e}")))?;
-
-    let sig = key_pair.sign(message);
-    Ok(sig.as_ref().to_vec())
 }

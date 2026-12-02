@@ -1,13 +1,20 @@
+#include "core/app_paths.hpp"
 #include "core/atomic_file.hpp"
 #include "core/vault.hpp"
 #include "core/windows_file.hpp"
+#include "sync/credential_store.hpp"
+#include "sync/uri_handler_windows.hpp"
 
+#include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
+#include <future>
 
 namespace {
 using namespace core::winfile;
@@ -90,6 +97,178 @@ private slots:
         const auto result = core::AtomicFile::writeAtomicPreserving(note, "replacement", root.filePath(QStringLiteral(".lotus/recovery")), {});
         QVERIFY(!result.success);
         QCOMPARE(readFile(note), QByteArray("external"));
+    }
+
+    void caseOnlyRenameUpdatesDirectorySpelling() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QByteArray bytes("\xEF\xBB\xBFHello\r\n");
+        QVERIFY(writeFile(root.filePath(QStringLiteral("Note.md")), bytes));
+        core::Vault vault(root.path());
+        QVERIFY(vault.isOpen());
+        QString from, to, error;
+        QVERIFY2(vault.resolvePath(QStringLiteral("Note.md"), &from, &error), qPrintable(error));
+        QVERIFY2(vault.resolvePath(QStringLiteral("note.md"), &to, &error), qPrintable(error));
+        QVERIFY(from != to);
+        const auto moved = core::AtomicFile::movePreserving(from, to, root.path(), root.filePath(QStringLiteral(".lotus/recovery")));
+        QVERIFY2(moved.success, qPrintable(moved.error_message));
+        QCOMPARE(vault.scanMarkdownFiles(), QStringList{QStringLiteral("note.md")});
+        QByteArray actual;
+        QVERIFY2(vault.readFile(QStringLiteral("note.md"), &actual, &error), qPrintable(error));
+        QCOMPARE(actual, bytes);
+    }
+
+    void longPathsWorkEndToEnd() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QString rel;
+        for (int i = 0; i < 10; ++i) rel += QStringLiteral("segment_%1_with_longer_name/").arg(i);
+        rel += QStringLiteral("deep_note.md");
+        const auto full = QDir(root.path()).filePath(rel);
+        QVERIFY(full.size() > 280);
+        const auto recovery = root.filePath(QStringLiteral(".lotus/recovery"));
+        const QByteArray content("deep content");
+        const auto saved = core::AtomicFile::writeAtomicPreserving(full, content, recovery, {});
+        QVERIFY2(saved.success, qPrintable(saved.error_message));
+        core::Vault vault(root.path());
+        QVERIFY(vault.isOpen());
+        QByteArray readBack;
+        QString error;
+        QVERIFY2(vault.readFile(rel, &readBack, &error), qPrintable(error));
+        QCOMPARE(readBack, content);
+        const auto dbPath = QDir(root.path()).filePath(rel.left(rel.lastIndexOf(u'/')) + QStringLiteral("/index.sqlite"));
+        QVERIFY2(core::AtomicFile::prepareDatabase(dbPath, &error), qPrintable(error));
+    }
+
+    void junctionAncestorSubstitutionRejected() {
+        QTemporaryDir root, outside;
+        QVERIFY(root.isValid() && outside.isValid());
+        QVERIFY(writeFile(outside.filePath(QStringLiteral("secret.md")), "outside"));
+        const QString junction = root.filePath(QStringLiteral("linked"));
+        QProcess mklink;
+        mklink.start(QStringLiteral("cmd.exe"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+            QDir::toNativeSeparators(junction), QDir::toNativeSeparators(outside.path())});
+        QVERIFY(mklink.waitForFinished(5000));
+        QCOMPARE(mklink.exitCode(), 0);
+        core::Vault vault(root.path());
+        QString error;
+        QByteArray bytes;
+        QVERIFY(!vault.readFile(QStringLiteral("linked/secret.md"), &bytes, &error));
+        const auto writeResult = core::AtomicFile::writeAtomicPreserving(
+            QDir(junction).filePath(QStringLiteral("secret.md")), "overwrite",
+            root.filePath(QStringLiteral(".lotus/recovery")), {});
+        QVERIFY(!writeResult.success);
+        QCOMPARE(readFile(outside.filePath(QStringLiteral("secret.md"))), QByteArray("outside"));
+        QVERIFY(!core::AtomicFile::prepareDatabase(QDir(junction).filePath(QStringLiteral("db.sqlite")), &error));
+    }
+
+    void faultInjectionInterruptedReplacementAndFlush() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto note = root.filePath(QStringLiteral("note.md"));
+        const auto recovery = root.filePath(QStringLiteral(".lotus/recovery"));
+        QVERIFY(core::AtomicFile::writeAtomicPreserving(note, "original", recovery, {}, false).success);
+
+        static FaultPoint targetFault = FaultPoint::AfterLinkBeforeReplace;
+        const auto resetHook = qScopeGuard([] { setFaultHook(nullptr); });
+        setFaultHook([](FaultPoint point, QString *err) -> bool {
+            if (point == targetFault) return fail(err, QStringLiteral("injected fault"));
+            return true;
+        });
+
+        targetFault = FaultPoint::AfterLinkBeforeReplace;
+        auto failed = core::AtomicFile::writeAtomicPreserving(note, "candidate", recovery, {});
+        QVERIFY(!failed.success);
+        QCOMPARE(readFile(note), QByteArray("original"));
+        auto recovered = core::AtomicFile::recoverPendingWrites(root.path(), recovery);
+        QVERIFY2(recovered.success, qPrintable(recovered.error_message));
+        QCOMPARE(readFile(note), QByteArray("original"));
+
+        targetFault = FaultPoint::AfterReplaceBeforeFinish;
+        failed = core::AtomicFile::writeAtomicPreserving(note, "committed", recovery, {});
+        QVERIFY(!failed.success);
+        QCOMPARE(readFile(note), QByteArray("committed"));
+        recovered = core::AtomicFile::recoverPendingWrites(root.path(), recovery);
+        QVERIFY2(recovered.success, qPrintable(recovered.error_message));
+        QCOMPARE(readFile(note), QByteArray("committed"));
+
+        targetFault = FaultPoint::BeforeDirectoryFlush;
+        failed = core::AtomicFile::writeAtomicPreserving(note, "flush-fail", recovery, {});
+        QVERIFY(!failed.success);
+    }
+
+    void sqliteSidecarHardlinkAndUncRejected() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto db = root.filePath(QStringLiteral(".lotus/index.sqlite"));
+        const auto wal = db + QStringLiteral("-wal");
+        QString error;
+        QVERIFY2(core::AtomicFile::prepareDatabase(db, &error), qPrintable(error));
+        QVERIFY(writeFile(db, "sqlite"));
+        QVERIFY(writeFile(wal, "wal"));
+        const auto walHandle = openRegular(wal, FILE_READ_ATTRIBUTES | DELETE, OPEN_EXISTING,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, false, &error);
+        QVERIFY2(walHandle, qPrintable(error));
+        const auto parent = openParent(root.filePath(QStringLiteral(".lotus/wal-alias")), false, &error);
+        QVERIFY2(parent, qPrintable(error));
+        QVERIFY2(core::winfile::link(walHandle.get(), parent.parent.get(), QStringLiteral("wal-alias"), &error), qPrintable(error));
+        QVERIFY(!core::AtomicFile::prepareDatabase(db, &error));
+        QVERIFY(!openDirectory(QStringLiteral("\\\\localhost\\C$\\temp"), false, &error));
+    }
+
+    void dpapiAndUriHandlerAndPortablePaths() {
+        QTemporaryDir dataDir;
+        QVERIFY(dataDir.isValid());
+        const auto oldData = qgetenv("LOTUS_DATA_DIR");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (oldData.isNull()) qunsetenv("LOTUS_DATA_DIR");
+            else qputenv("LOTUS_DATA_DIR", oldData);
+        });
+        qputenv("LOTUS_DATA_DIR", dataDir.path().toUtf8());
+        QCOMPARE(core::appDataDirectory(), QDir::cleanPath(dataDir.path()));
+
+        QVERIFY(std::async(std::launch::async, [] {
+            return lotus_sync::CredentialStore::store(QStringLiteral("https://example.com"), QStringLiteral("v1"),
+                QStringLiteral("tok-alice"), QStringLiteral("alice"))
+                && lotus_sync::CredentialStore::store(QStringLiteral("https://example.com"), QStringLiteral("v1"),
+                QStringLiteral("tok-bob"), QStringLiteral("bob"))
+                && lotus_sync::CredentialStore::load(QStringLiteral("https://example.com"), QStringLiteral("v1"),
+                QStringLiteral("alice")) == QStringLiteral("tok-alice")
+                && lotus_sync::CredentialStore::load(QStringLiteral("https://example.com"), QStringLiteral("v1"),
+                QStringLiteral("bob")) == QStringLiteral("tok-bob");
+        }).get());
+
+        // Corrupt the stored DPAPI file and verify clean empty fallback.
+        const QDir credDir(dataDir.filePath(QStringLiteral("credentials")));
+        const auto files = credDir.entryList({QStringLiteral("*.dpapi")}, QDir::Files);
+        QCOMPARE(files.size(), 2);
+        {
+            QFile corrupt(credDir.filePath(files.first()));
+            QVERIFY(corrupt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            corrupt.write("corrupted-dpapi");
+        }
+        const auto loadedAfterCorrupt = std::async(std::launch::async, [] {
+            return lotus_sync::CredentialStore::load(QStringLiteral("https://example.com"), QStringLiteral("v1"),
+                QStringLiteral("alice"));
+        }).get();
+        const auto bobAfterCorrupt = std::async(std::launch::async, [] {
+            return lotus_sync::CredentialStore::load(QStringLiteral("https://example.com"), QStringLiteral("v1"),
+                QStringLiteral("bob"));
+        }).get();
+        QVERIFY(loadedAfterCorrupt.isEmpty() || bobAfterCorrupt.isEmpty());
+
+        const QString previous = lotus_sync::registeredJoinUriCommand();
+        QString err;
+        const QString exe = QCoreApplication::applicationFilePath();
+        QVERIFY2(lotus_sync::registerJoinUriHandler(exe, &err), qPrintable(err));
+        const QString cmd = lotus_sync::registeredJoinUriCommand(&err);
+        QVERIFY2(cmd.contains(QDir::toNativeSeparators(exe)) && cmd.contains(u"--join-url"), qPrintable(cmd));
+        QVERIFY2(lotus_sync::unregisterJoinUriHandler(&err), qPrintable(err));
+        QVERIFY(lotus_sync::registeredJoinUriCommand(&err).isEmpty());
+        if (!previous.isEmpty()) {
+            const int endQuote = previous.indexOf(u'"', 1);
+            if (endQuote > 1) lotus_sync::registerJoinUriHandler(previous.mid(1, endQuote - 1));
+        }
     }
 
     void replayRetainsCandidates_data() {

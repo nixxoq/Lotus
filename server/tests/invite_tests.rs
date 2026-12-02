@@ -1,9 +1,10 @@
+mod support;
+
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use lotus_server::api::models::{AuthResponse, VaultResponse};
 use lotus_server::api::{AppState, create_router};
-use lotus_server::config::ServerConfig;
 use lotus_server::db::Database;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -79,7 +80,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let mut config = ServerConfig::for_testing();
+        let mut config = support::test_config();
         config.public_url = Some("https://notes.example:9443".into());
         let app = create_router(AppState::new(Database::open_in_memory().unwrap(), config));
         let owner = register(&app, "Owner").await;
