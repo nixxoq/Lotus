@@ -202,6 +202,8 @@ inline bool plainEntry(HANDLE handle, bool directory, const QString &name, QStri
 
 struct CurrentUser {
     alignas(TOKEN_USER) std::array<std::byte, sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE> storage{};
+    alignas(TOKEN_OWNER) std::array<std::byte, sizeof(TOKEN_OWNER) + SECURITY_MAX_SID_SIZE> defaultOwnerStorage{};
+    bool hasDefaultOwner{false};
 
     bool load(QString *error) {
         HANDLE raw{};
@@ -211,11 +213,26 @@ struct CurrentUser {
         DWORD size{};
         if (!GetTokenInformation(token.get(), TokenUser, storage.data(), DWORD(storage.size()), &size))
             return nativeFail(error, QStringLiteral("Cannot read the user identity"));
-        return IsValidSid(sid()) || fail(error, QStringLiteral("Windows returned an invalid user identity"));
+        if (!IsValidSid(sid())) return fail(error, QStringLiteral("Windows returned an invalid user identity"));
+        DWORD ownerSize{};
+        if (GetTokenInformation(token.get(), TokenOwner, defaultOwnerStorage.data(), DWORD(defaultOwnerStorage.size()), &ownerSize)
+            && IsValidSid(defaultOwnerSid())) {
+            hasDefaultOwner = true;
+        }
+        return true;
     }
 
     [[nodiscard]] PSID sid() const {
         return reinterpret_cast<const TOKEN_USER *>(storage.data())->User.Sid;
+    }
+
+    [[nodiscard]] PSID defaultOwnerSid() const {
+        return reinterpret_cast<const TOKEN_OWNER *>(defaultOwnerStorage.data())->Owner;
+    }
+
+    [[nodiscard]] bool matches(PSID owner) const {
+        // Elevated tokens assign TokenOwner (e.g. BUILTIN\Administrators) to files created by SQLite/Qt.
+        return owner && (EqualSid(owner, sid()) || (hasDefaultOwner && EqualSid(owner, defaultOwnerSid())));
     }
 };
 
@@ -443,43 +460,53 @@ inline bool ownedByCurrentUser(HANDLE file, QString *error) {
     const auto status = GetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
         &owner, nullptr, nullptr, nullptr, &security);
     if (status != ERROR_SUCCESS) return nativeFail(error, QStringLiteral("Cannot inspect file ownership"), status);
-    const auto same = owner && EqualSid(owner, user.sid());
+    const auto same = user.matches(owner);
     LocalFree(security);
     return same || fail(error, QStringLiteral("The file must be owned by the current user"));
 }
 
-inline bool rename(HANDLE file, HANDLE targetParent, const QString &name, QString *error, DWORD *failedCode = nullptr) {
-    if (!validName(name)) return fail(error, QStringLiteral("Invalid rename target"));
-    const auto length = DWORD(name.size() * sizeof(wchar_t));
-    const auto size = DWORD(qMax(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + length + sizeof(wchar_t)));
+inline bool setRelativeTarget(HANDLE file, HANDLE targetParent, const QString &name,
+                              ULONG fileInformationClass, DWORD flags, const QString &operation,
+                              QString *error, DWORD *failedCode = nullptr) {
+    // Win32 SetFileInformationByHandle rejects non-NULL RootDirectory; NtSetInformationFile
+    // executes handle-relative rename, replace, and hard-link operations natively.
+    using Set = NTSTATUS (NTAPI *)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
+    using ConvertStatus = ULONG (WINAPI *)(NTSTATUS);
+    static const auto setInfo = ntProcedure<Set>("NtSetInformationFile");
+    static const auto convertStatus = ntProcedure<ConvertStatus>("RtlNtStatusToDosError");
+    if (!setInfo || !convertStatus) {
+        return fail(error, QStringLiteral("Windows handle-relative file operation is unavailable"));
+    }
+    const auto length = ULONG(name.size() * sizeof(wchar_t));
+    const auto size = ULONG(qMax(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + length + sizeof(wchar_t)));
     // Use aligned storage since FILE_RENAME_INFO contains a handle.
     std::vector<quintptr> storage((size + sizeof(quintptr) - 1) / sizeof(quintptr), 0);
     auto *request = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
-    request->ReplaceIfExists = FALSE;
-    request->RootDirectory = targetParent;
-    request->FileNameLength = length;
-    std::memcpy(request->FileName, name.utf16(), length);
-    if (SetFileInformationByHandle(file, FileRenameInfo, request, size)) return true;
-    const auto code = GetLastError();
-    if (failedCode) *failedCode = code;
-    return nativeFail(error, QStringLiteral("Cannot publish %1 without replacing an existing file").arg(name), code);
-}
-
-inline bool replaceEx(HANDLE file, HANDLE targetParent, const QString &name, QString *error, DWORD *failedCode = nullptr) {
-    if (!validName(name)) return fail(error, QStringLiteral("Invalid replacement target"));
-    const auto length = DWORD(name.size() * sizeof(wchar_t));
-    const auto size = DWORD(qMax(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + length + sizeof(wchar_t)));
-    std::vector<quintptr> storage((size + sizeof(quintptr) - 1) / sizeof(quintptr), 0);
-    auto *request = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
-    constexpr DWORD flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
     std::memcpy(request, &flags, sizeof(flags));
     request->RootDirectory = targetParent;
     request->FileNameLength = length;
     std::memcpy(request->FileName, name.utf16(), length);
-    if (SetFileInformationByHandle(file, FileRenameInfoEx, request, size)) return true;
-    const auto code = GetLastError();
+    IO_STATUS_BLOCK status{};
+    const auto result = setInfo(file, &status, request, size, static_cast<FILE_INFORMATION_CLASS>(fileInformationClass));
+    if (result >= 0) return true;
+    const auto code = convertStatus(result);
     if (failedCode) *failedCode = code;
-    return nativeFail(error, QStringLiteral("Cannot atomically replace %1").arg(name), code);
+    return nativeFail(error, operation, code);
+}
+
+inline bool rename(HANDLE file, HANDLE targetParent, const QString &name, QString *error, DWORD *failedCode = nullptr) {
+    if (!validName(name)) return fail(error, QStringLiteral("Invalid rename target"));
+    constexpr ULONG fileRenameInformation = 10;
+    return setRelativeTarget(file, targetParent, name, fileRenameInformation, 0,
+        QStringLiteral("Cannot publish %1 without replacing an existing file").arg(name), error, failedCode);
+}
+
+inline bool replaceEx(HANDLE file, HANDLE targetParent, const QString &name, QString *error, DWORD *failedCode = nullptr) {
+    if (!validName(name)) return fail(error, QStringLiteral("Invalid replacement target"));
+    constexpr ULONG fileRenameInformationEx = 65;
+    constexpr DWORD flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+    return setRelativeTarget(file, targetParent, name, fileRenameInformationEx, flags,
+        QStringLiteral("Cannot atomically replace %1").arg(name), error, failedCode);
 }
 
 inline bool replaceByPath(const QString &destination, const QString &replacement, const QString &backup, QString *error) {
@@ -507,23 +534,9 @@ void setFaultHook(FaultHook hook);
 
 inline bool link(HANDLE file, HANDLE targetParent, const QString &name, QString *error) {
     if (!validName(name)) return fail(error, QStringLiteral("Invalid hard link target"));
-    // FILE_LINK_INFORMATION uses the same flags, root and filename layout as FILE_RENAME_INFO.
-    using Set = NTSTATUS (NTAPI *)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
-    using ConvertStatus = ULONG (WINAPI *)(NTSTATUS);
-    static const auto setInfo = ntProcedure<Set>("NtSetInformationFile");
-    static const auto convertStatus = ntProcedure<ConvertStatus>("RtlNtStatusToDosError");
-    if (!setInfo || !convertStatus) return fail(error, QStringLiteral("Windows handle-relative link is unavailable"));
-    const auto length = ULONG(name.size() * sizeof(wchar_t));
-    const auto size = ULONG(qMax(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + length + sizeof(wchar_t)));
-    std::vector<quintptr> storage((size + sizeof(quintptr) - 1) / sizeof(quintptr), 0);
-    auto *request = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
-    request->RootDirectory = targetParent;
-    request->FileNameLength = length;
-    std::memcpy(request->FileName, name.utf16(), length);
-    IO_STATUS_BLOCK status{};
-    constexpr auto fileLinkInformation = static_cast<FILE_INFORMATION_CLASS>(11);
-    const auto result = setInfo(file, &status, request, size, fileLinkInformation);
-    return result >= 0 || nativeFail(error, QStringLiteral("Cannot retain file via hard link"), convertStatus(result));
+    constexpr ULONG fileLinkInformation = 11;
+    return setRelativeTarget(file, targetParent, name, fileLinkInformation, 0,
+        QStringLiteral("Cannot retain file via hard link"), error);
 }
 
 inline bool entries(HANDLE directory, QStringList *names, QString *error) {
