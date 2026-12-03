@@ -11,6 +11,7 @@
 #include <QtTest>
 #include <cstdio>
 #include <future>
+#include <memory>
 
 namespace {
 const QString server = QStringLiteral("HTTPS://EXAMPLE.COM:443/api/ignored?x=1#fragment");
@@ -25,17 +26,19 @@ private slots:
     void init() {
         m_path = qgetenv("PATH");
         m_dataDir = qgetenv("LOTUS_DATA_DIR");
-        QVERIFY(m_directory.isValid());
+        m_directory = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_directory->isValid());
 #ifdef Q_OS_WIN
-        qputenv("LOTUS_DATA_DIR", m_directory.path().toUtf8());
+        qputenv("LOTUS_DATA_DIR", m_directory->path().toUtf8());
 #else
-        qputenv("PATH", m_directory.path().toUtf8());
+        qputenv("PATH", m_directory->path().toUtf8());
 #endif
     }
     void cleanup() {
         qputenv("PATH", m_path);
         if (m_dataDir.isNull()) qunsetenv("LOTUS_DATA_DIR");
         else qputenv("LOTUS_DATA_DIR", m_dataDir);
+        m_directory.reset();
     }
 #ifdef Q_OS_WIN
     void storeUsesStdinAndCanonicalOrigin() {
@@ -116,7 +119,7 @@ private slots:
     }
 
 private:
-    QTemporaryDir m_directory;
+    std::unique_ptr<QTemporaryDir> m_directory;
     QByteArray m_path;
     QByteArray m_dataDir;
 };

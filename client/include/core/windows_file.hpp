@@ -186,6 +186,19 @@ inline QString openedName(HANDLE handle, QString *error) {
     return openedPath(handle, error).section(u'\\', -1);
 }
 
+inline QString canonicalHandleName(HANDLE handle, QString *error) {
+    const DWORD needed = GetFinalPathNameByHandleW(handle, nullptr, 0, VOLUME_NAME_DOS | FILE_NAME_NORMALIZED);
+    if (needed > 0) {
+        std::wstring buffer(needed, L'\0');
+        const DWORD copied = GetFinalPathNameByHandleW(handle, buffer.data(), needed, VOLUME_NAME_DOS | FILE_NAME_NORMALIZED);
+        if (copied > 0 && copied < needed) {
+            buffer.resize(copied);
+            return QString::fromStdWString(buffer).section(u'\\', -1);
+        }
+    }
+    return openedName(handle, error);
+}
+
 inline bool plainEntry(HANDLE handle, bool directory, const QString &name, QString *error) {
     FILE_ATTRIBUTE_TAG_INFO info{};
     if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info)))
@@ -193,7 +206,7 @@ inline bool plainEntry(HANDLE handle, bool directory, const QString &name, QStri
     if (GetFileType(handle) != FILE_TYPE_DISK || (info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) ||
         bool(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory)
         return fail(error, QStringLiteral("Unsupported file or reparse point: %1").arg(name));
-    const auto actual = openedName(handle, error);
+    const auto actual = canonicalHandleName(handle, error);
     if (actual.isEmpty()) return false;
     if (actual.compare(name, Qt::CaseInsensitive) != 0)
         return fail(error, QStringLiteral("The path uses a filename alias: %1").arg(name));

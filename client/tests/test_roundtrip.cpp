@@ -2,7 +2,9 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QTemporaryDir>
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
 #include <sys/stat.h>
 #endif
 
@@ -232,8 +234,10 @@ void TestRoundtrip::testAtomicSaveRejectsSymlinks() {
     const QString link = directory.filePath(QStringLiteral("link.md"));
     QVERIFY(core::AtomicFile::writeAtomic(target, QByteArray("original")).success);
 #ifdef Q_OS_WIN
-    if (!QFile::link(target, link)) {
-        QSKIP("Symlink creation requires elevated privileges on this Windows host");
+    const DWORD linkFlags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    if (!CreateSymbolicLinkW(QDir::toNativeSeparators(link).toStdWString().c_str(),
+                             QDir::toNativeSeparators(target).toStdWString().c_str(), linkFlags)) {
+        QSKIP("NTFS symlink creation requires Developer Mode or SeCreateSymbolicLinkPrivilege");
     }
 #else
     QVERIFY(QFile::link(target, link));
@@ -292,10 +296,14 @@ void TestRoundtrip::testVaultRejectsUnsafePaths() {
     QVERIFY(vault.relativePath(root.path() + QStringLiteral("-sibling/note.md")).isEmpty());
     QVERIFY(core::AtomicFile::writeAtomic(outside.filePath(QStringLiteral("external.md")), QByteArray("outside")).success);
 #ifdef Q_OS_WIN
-    if (QFile::link(outside.path(), root.filePath(QStringLiteral("link")))) {
+    const DWORD dirFlags = SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    if (CreateSymbolicLinkW(QDir::toNativeSeparators(root.filePath(QStringLiteral("link"))).toStdWString().c_str(),
+                            QDir::toNativeSeparators(outside.path()).toStdWString().c_str(), dirFlags)) {
         QVERIFY(vault.absolutePath(QStringLiteral("link/note.md")).isEmpty());
     }
-    if (QFile::link(outside.filePath(QStringLiteral("external.md")), root.filePath(QStringLiteral("linked.md")))) {
+    const DWORD fileFlags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    if (CreateSymbolicLinkW(QDir::toNativeSeparators(root.filePath(QStringLiteral("linked.md"))).toStdWString().c_str(),
+                            QDir::toNativeSeparators(outside.filePath(QStringLiteral("external.md"))).toStdWString().c_str(), fileFlags)) {
         QVERIFY(vault.absolutePath(QStringLiteral("linked.md")).isEmpty());
         QVERIFY(!vault.scanMarkdownFiles().contains(QStringLiteral("linked.md")));
     }

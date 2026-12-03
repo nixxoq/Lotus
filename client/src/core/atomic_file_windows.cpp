@@ -201,7 +201,7 @@ bool replay(const QString &root, const Journal &journal, QString *preserved, QSt
     if (!entries(journal.pending.get(), &names, error)) return false;
     for (const auto &name : names) {
         if (!transactionName(name)) return fail(error, QStringLiteral("Unexpected pending recovery transaction"));
-        Transaction transaction{name, openAt(journal.retained.get(), name, traverse, OpenMode::openExisting, pinned, true, error)};
+        Transaction transaction{name, openAt(journal.retained.get(), name, traverseWrite, OpenMode::openExisting, pinned, true, error)};
         if (!transaction.directory) return false;
         QJsonObject intent;
         if (!readIntent(journal, transaction, &intent, error)) return false;
