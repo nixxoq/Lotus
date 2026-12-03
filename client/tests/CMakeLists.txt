@@ -9,25 +9,32 @@ if(WIN32)
         "PATH=path_list_prepend:$<TARGET_FILE_DIR:JKQTPlotter6::JKQTMathText6>"
         "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
     )
-    set_tests_properties(test_rust_link PROPERTIES ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}")
+    set(LOTUS_WINDOWS_QTEST_ENV
+        "QT_QPA_PLATFORM=offscreen"
+        "QT_FORCE_STDERR_LOGGING=1"
+    )
+    set_tests_properties(test_rust_link PROPERTIES
+        ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
+        ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}"
+    )
 
     # Unix syscall --wrap fault fixtures and Linux server subprocesses are tested on Linux.
     foreach(name test_preview test_command_palette test_markdown_links test_http_transport
                  test_watcher test_fts_sync test_graph test_migration test_credentials test_workspace)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE client_core Qt6::Test)
-        add_test(NAME ${name} COMMAND ${name})
+        add_test(NAME ${name} COMMAND ${name} -o -,txt)
         set_tests_properties(${name} PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            ENVIRONMENT "${LOTUS_WINDOWS_QTEST_ENV}"
             ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}"
         )
     endforeach()
     add_executable(test_sync test_sync.cpp)
     target_include_directories(test_sync PRIVATE ../include ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/ffi/include)
     target_link_libraries(test_sync PRIVATE client_core Qt6::Test Threads::Threads)
-    add_test(NAME test_sync COMMAND test_sync)
+    add_test(NAME test_sync COMMAND test_sync -o -,txt)
     set_tests_properties(test_sync PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "${LOTUS_WINDOWS_QTEST_ENV}"
         ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}"
     )
 
@@ -38,9 +45,9 @@ if(WIN32)
     target_compile_definitions(test_plugin PRIVATE SAMPLE_PLUGIN_PATH="$<TARGET_FILE:sample_plugin>")
     target_link_libraries(test_plugin PRIVATE client_core Qt6::Core Qt6::Test)
     add_dependencies(test_plugin sample_plugin)
-    add_test(NAME test_plugin COMMAND test_plugin)
+    add_test(NAME test_plugin COMMAND test_plugin -o -,txt)
     set_tests_properties(test_plugin PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "${LOTUS_WINDOWS_QTEST_ENV}"
         ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}"
     )
 
@@ -48,9 +55,9 @@ if(WIN32)
     target_include_directories(test_roundtrip PRIVATE ../include)
     target_compile_definitions(test_roundtrip PRIVATE TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
     target_link_libraries(test_roundtrip PRIVATE client_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)
-    add_test(NAME test_roundtrip COMMAND test_roundtrip)
+    add_test(NAME test_roundtrip COMMAND test_roundtrip -o -,txt)
     set_tests_properties(test_roundtrip PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "${LOTUS_WINDOWS_QTEST_ENV}"
         ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}"
     )
 
@@ -72,8 +79,11 @@ if(WIN32)
     )
     target_compile_options(test_windows_storage PRIVATE /utf-8)
     target_link_libraries(test_windows_storage PRIVATE Qt6::Core Qt6::Test advapi32 crypt32)
-    add_test(NAME test_windows_storage COMMAND test_windows_storage)
-    set_tests_properties(test_windows_storage PROPERTIES ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}")
+    add_test(NAME test_windows_storage COMMAND test_windows_storage -o -,txt)
+    set_tests_properties(test_windows_storage PROPERTIES
+        ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
+        ENVIRONMENT_MODIFICATION "${LOTUS_WINDOWS_TEST_ENV}"
+    )
     return()
 endif()
 
