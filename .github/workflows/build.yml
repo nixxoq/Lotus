@@ -46,6 +46,26 @@ jobs:
           cargo fmt --manifest-path server/Cargo.toml --check
           cargo clippy --locked --offline --manifest-path shared/ffi/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --offline --manifest-path server/Cargo.toml --all-targets -- -D warnings
+      - name: Stage Linux archive
+        run: |
+          rm -rf build/linux-release/stage build/linux-release/dist
+          cmake --install build/linux-release --prefix build/linux-release/stage
+          cargo build --release --locked --offline --manifest-path server/Cargo.toml
+          install -m 0755 server/target/release/lotus-server build/linux-release/stage/bin/lotus-server
+          rm -rf build/linux-release/stage/include build/linux-release/stage/lib/cmake
+          build/linux-release/stage/bin/lotus --version
+          test -x build/linux-release/stage/bin/lotus-server
+          mkdir -p build/linux-release/dist
+          tar -C build/linux-release/stage -czf build/linux-release/dist/Lotus-0.1.0-linux-x64.tar.gz .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: linux-build-artifacts
+          path: |
+            build/linux-release/Testing/Temporary/*.log
+            build/linux-release/CMakeFiles/CMakeConfigureLog.yaml
+            build/linux-release/dist/Lotus-*-linux-x64.tar.gz
+          if-no-files-found: ignore
   windows:
     runs-on: windows-2022
     timeout-minutes: 60
