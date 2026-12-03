@@ -57,7 +57,7 @@ $jkqtOutDir = Join-Path $buildRoot '_deps/jkqtplotter-build/output'
 if (-not (Test-Path $jkqtOutDir)) {
     throw "JKQtPlotter output directory missing at $jkqtOutDir"
 }
-$jkqtDlls = Get-ChildItem -Path $jkqtOutDir -Filter 'JKQT*.dll'
+$jkqtDlls = @(Get-ChildItem -Path $jkqtOutDir -Filter 'JKQT*.dll')
 if ($jkqtDlls.Count -lt 2) {
     throw "Expected JKQTCommon6 and JKQTMathText6 DLLs in $jkqtOutDir"
 }
@@ -90,7 +90,7 @@ if (-not [string]::IsNullOrWhiteSpace($env:LOTUS_GEOGEBRA_DIR)) { $ggbCandidates
 $ggbCandidates += Join-Path $env:LOCALAPPDATA 'Lotus/geogebra'
 $ggbCandidates += Join-Path $projectRoot 'geogebra'
 foreach ($candidate in $ggbCandidates) {
-    if ($candidate -and (Test-Path (Join-Path $candidate 'deployggb.js') -or Test-Path (Join-Path $candidate 'GeoGebra/deployggb.js'))) {
+    if ($candidate -and ((Test-Path (Join-Path $candidate 'deployggb.js')) -or (Test-Path (Join-Path $candidate 'GeoGebra/deployggb.js')))) {
         $destGgb = Join-Path $stageDir 'geogebra'
         Copy-Item -Recurse -Force $candidate $destGgb
         break
@@ -126,8 +126,8 @@ foreach ($rel in $requiredFiles) {
         throw "Staging verification failed: missing $rel in $stageDir"
     }
 }
-$tlsDlls = Get-ChildItem -Path (Join-Path $stageDir 'tls') -Filter '*.dll' -ErrorAction SilentlyContinue
-if (-not $tlsDlls -or $tlsDlls.Count -eq 0) {
+$tlsDlls = @(Get-ChildItem -Path (Join-Path $stageDir 'tls') -Filter '*.dll' -ErrorAction SilentlyContinue)
+if ($tlsDlls.Count -eq 0) {
     throw "Staging verification failed: no Qt TLS plugin DLLs in $stageDir/tls"
 }
 
@@ -142,16 +142,19 @@ Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zipPath -Comp
 Write-Host "Created portable ZIP: $zipPath"
 
 if (-not $SkipInstaller) {
-    $iscc = Get-Command 'iscc.exe' -ErrorAction SilentlyContinue
-    if (-not $iscc) {
+    $isccPath = $null
+    $isccCmd = Get-Command 'iscc.exe' -ErrorAction SilentlyContinue
+    if ($isccCmd) {
+        $isccPath = $isccCmd.Source
+    } else {
         $defaultIscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-        if (Test-Path $defaultIscc) { $iscc = Get-Item $defaultIscc }
+        if (Test-Path $defaultIscc) { $isccPath = $defaultIscc }
     }
-    if (-not $iscc) {
+    if (-not $isccPath) {
         throw 'Inno Setup compiler (ISCC.exe) not found. Install Inno Setup 6 or pass -SkipInstaller.'
     }
     $issPath = Join-Path $projectRoot 'client/packaging/lotus.iss'
-    & $iscc.FullName "/DAppVersion=$Version" "/DStageDir=$stageDir" "/DOutDir=$OutDir" $issPath
+    & $isccPath "/DAppVersion=$Version" "/DStageDir=$stageDir" "/DOutDir=$OutDir" $issPath
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
     }
