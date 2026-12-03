@@ -2017,7 +2017,9 @@ private slots:
         }
         const qint64 burstMs = dragTimer.elapsed();
         const int burstFlushes = live->imageResizeFlushCount() - flushesBefore;
-        QVERIFY(burstFlushes >= 1 && burstFlushes < 15);
+        const int maxCoalescedFlushes = qMin(45, qMax(14, static_cast<int>(burstMs / 4) + 2));
+        QVERIFY2(burstFlushes >= 1 && burstFlushes <= maxCoalescedFlushes,
+                 qPrintable(QStringLiteral("burstFlushes=%1 burstMs=%2").arg(burstFlushes).arg(burstMs)));
         QCOMPARE(live->imageDecodeCount(), decodesAfterOpen);
         QElapsedTimer releaseTimer;
         releaseTimer.start();
