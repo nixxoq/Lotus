@@ -31,7 +31,6 @@ if (-not $env:LOTUS_QT_ROOT -or -not (Test-Path (Join-Path $env:LOTUS_QT_ROOT 'b
 
 $windeployqt = Join-Path $env:LOTUS_QT_ROOT 'bin/windeployqt.exe'
 $qtBin = Join-Path $env:LOTUS_QT_ROOT 'bin'
-$env:PATH = $qtBin + ';' + $env:PATH
 
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $buildRoot 'dist'
@@ -44,15 +43,11 @@ if (Test-Path $stageDir) {
 }
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-Copy-Item -Force $exePath (Join-Path $stageDir 'Lotus.exe')
+$stagedExe = Join-Path $stageDir 'Lotus.exe'
+Copy-Item -Force $exePath $stagedExe
 
-$deployMode = if ($Configuration -eq 'Debug') { '--debug' } else { '--release' }
-& $windeployqt $deployMode --compiler-runtime --no-system-d3d-compiler --dir $stageDir (Join-Path $stageDir 'Lotus.exe')
-if ($LASTEXITCODE -ne 0) {
-    throw "windeployqt failed with exit code $LASTEXITCODE"
-}
-
-# Copy JKQTMathText6 / JKQTCommon6 DLLs (XITS fonts are embedded in JKQTMathText6).
+# Copy third-party DLLs before windeployqt so transitive Qt dependencies (e.g. Qt6Xml for JKQtPlotter) are also deployed.
+$stagedExtraDlls = @()
 $jkqtOutDir = Join-Path $buildRoot '_deps/jkqtplotter-build/output'
 if (-not (Test-Path $jkqtOutDir)) {
     throw "JKQtPlotter output directory missing at $jkqtOutDir"
@@ -62,15 +57,37 @@ if ($jkqtDlls.Count -lt 2) {
     throw "Expected JKQTCommon6 and JKQTMathText6 DLLs in $jkqtOutDir"
 }
 foreach ($dll in $jkqtDlls) {
-    Copy-Item -Force $dll.FullName (Join-Path $stageDir $dll.Name)
+    $dest = Join-Path $stageDir $dll.Name
+    Copy-Item -Force $dll.FullName $dest
+    $stagedExtraDlls += $dest
 }
 
 # Copy dynamic libyaml runtime if present (static-md triplet embeds libyaml directly).
 $vcpkgBin = Join-Path $projectRoot 'vcpkg_installed/x64-windows-static-md/bin'
 if (Test-Path $vcpkgBin) {
     Get-ChildItem -Path $vcpkgBin -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
-        Copy-Item -Force $_.FullName (Join-Path $stageDir $_.Name)
+        $dest = Join-Path $stageDir $_.Name
+        Copy-Item -Force $_.FullName $dest
+        $stagedExtraDlls += $dest
     }
+}
+
+$deployMode = if ($Configuration -eq 'Debug') { '--debug' } else { '--release' }
+$originalPath = $env:PATH
+$env:PATH = $qtBin + ';' + $originalPath
+try {
+    & $windeployqt $deployMode --compiler-runtime --no-system-d3d-compiler --dir $stageDir $stagedExe
+    if ($LASTEXITCODE -ne 0) {
+        throw "windeployqt failed for Lotus.exe with exit code $LASTEXITCODE"
+    }
+    foreach ($dllPath in $stagedExtraDlls) {
+        & $windeployqt $deployMode --no-compiler-runtime --no-system-d3d-compiler --dir $stageDir $dllPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "windeployqt failed for $dllPath with exit code $LASTEXITCODE"
+        }
+    }
+} finally {
+    $env:PATH = $originalPath
 }
 
 # Copy VC++ runtime DLLs alongside executable if windeployqt placed vc_redist*.exe or if CRT DLLs exist in VC redist.
@@ -114,11 +131,15 @@ if (Test-Path $qtLicenses) {
 }
 
 # Verify required staged payload before creating ZIP and installer.
+$qtSuffix = if ($Configuration -eq 'Debug') { 'd' } else { '' }
 $requiredFiles = @(
     'Lotus.exe',
-    'platforms/qwindows.dll',
-    'sqldrivers/qsqlite.dll',
-    'QtWebEngineProcess.exe',
+    "Qt6Core$qtSuffix.dll",
+    "Qt6Widgets$qtSuffix.dll",
+    "Qt6Xml$qtSuffix.dll",
+    "platforms/qwindows$qtSuffix.dll",
+    "sqldrivers/qsqlite$qtSuffix.dll",
+    "QtWebEngineProcess$qtSuffix.exe",
     'resources/qtwebengine_resources.pak'
 )
 foreach ($rel in $requiredFiles) {

@@ -108,13 +108,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           tools\package_windows.ps1 -Configuration Release -Version 0.1.0
           Expand-Archive -Path build\windows-x64-release\dist\Lotus-0.1.0-windows-x64-portable.zip -DestinationPath build\windows-x64-release\zip-smoke -Force
-          $env:QT_QPA_PLATFORM = 'offscreen'
-          & build\windows-x64-release\zip-smoke\Lotus.exe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & build\windows-x64-release\stage\Lotus.exe --register-uri
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & build\windows-x64-release\stage\Lotus.exe --unregister-uri
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $savedEnv = @{
+            PATH = $env:PATH
+            QT_ROOT_DIR = $env:QT_ROOT_DIR
+            QT_PLUGIN_PATH = $env:QT_PLUGIN_PATH
+            QML2_IMPORT_PATH = $env:QML2_IMPORT_PATH
+            QT_QPA_PLATFORM = $env:QT_QPA_PLATFORM
+          }
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+            Remove-Item Env:QT_ROOT_DIR, Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+            & build\windows-x64-release\zip-smoke\Lotus.exe --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & build\windows-x64-release\stage\Lotus.exe --register-uri
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & build\windows-x64-release\stage\Lotus.exe --unregister-uri
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            foreach ($entry in $savedEnv.GetEnumerator()) {
+              if ($null -eq $entry.Value) {
+                Remove-Item "Env:$($entry.Key)" -ErrorAction SilentlyContinue
+              } else {
+                Set-Item "Env:$($entry.Key)" $entry.Value
+              }
+            }
+          }
       - name: Rust FFI tests
         shell: pwsh
         run: |
