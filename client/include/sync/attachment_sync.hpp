@@ -27,7 +27,8 @@ public:
     bool synchronize(const QString &token, QString *error = nullptr,
                      const std::function<void(const QString &, quint64, quint64)> &progress = {},
                      const std::function<bool()> &should_stop = {}, bool download_only = false);
-    bool cancel(const QString &relative_path, const QString &token, QString *error = nullptr);
+    bool cancel(const QString &relative_path, const QString &token, QString *error = nullptr,
+                bool remote_allowed = true);
     QList<AttachmentStatus> statuses(QString *error = nullptr);
 
 private:

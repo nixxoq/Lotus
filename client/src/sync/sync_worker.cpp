@@ -91,7 +91,9 @@ public slots:
     }
 
     void cancelAttachment() {
-        if (!m_is_syncing.load()) finishAttachmentRequests();
+        if (m_is_syncing.load()) return;
+        if (m_attachments && !m_network_ready) requestSyncCycle(true);
+        else finishAttachmentRequests();
     }
 
     void requestRevisionHistory(const QString &local_id) {
@@ -136,6 +138,7 @@ public slots:
         if (!success) {
             emit syncStarted();
             emit syncFailed(error.isEmpty() ? QStringLiteral("Local sync preparation failed") : error);
+            if (m_status_requested || hasAttachmentCancellations()) finishAttachmentRequests();
             emit syncCompleted(0, 0);
             scheduleLiveSync();
             scheduleHistoryRequests();
@@ -154,7 +157,18 @@ public slots:
     }
 
     void requestSyncCycle(bool respect_backoff) {
-        if (QThread::currentThread()->isInterruptionRequested() || m_is_syncing.load()) return;
+        if (QThread::currentThread()->isInterruptionRequested()) return;
+        if (m_is_syncing.load()) {
+            if (!respect_backoff) {
+                m_manual_cycle_pending = true;
+                m_live_reconcile = true;
+            }
+            return;
+        }
+        // A complete pass absorbs a queued startup reconciliation. Manual requests
+        // made during a pass need another scan, since the filesystem may have changed.
+        m_live_reconcile = false;
+        if (std::exchange(m_manual_cycle_pending, false)) respect_backoff = false;
         if (m_requires_preparation) {
             if (m_waiting_for_preparation) {
                 m_requested_backoff = m_requested_backoff && respect_backoff;
@@ -188,6 +202,7 @@ public slots:
 
     void runLiveSync() {
         if (m_is_syncing.load() || m_waiting_for_preparation || !m_engine
+            || (!m_live_reconcile && !m_live_push && m_live_pulls.isEmpty())
             || QThread::currentThread()->isInterruptionRequested()) return;
         if (std::exchange(m_live_reconcile, false) || (m_session && !m_network_ready)) {
             m_live_pulls.clear();
@@ -333,7 +348,8 @@ public slots:
         if (!push_error.isEmpty()) reportFailure(push_error);
         if ((!m_session || m_network_ready) && !QThread::currentThread()->isInterruptionRequested())
             flushRevisionHistory();
-        if (m_attachments && m_network_ready && !QThread::currentThread()->isInterruptionRequested()) {
+        if (m_attachments && m_network_ready && !hasAttachmentCancellations()
+            && !QThread::currentThread()->isInterruptionRequested()) {
             QString error;
             if (!m_attachments->synchronize(m_pending_token, &error, [this](const QString &path, quint64 offset, quint64 size) {
                     emit attachmentProgress(path, offset, size);
@@ -542,8 +558,7 @@ private:
     void finishAttachmentRequests() {
         const bool was_syncing = m_is_syncing.exchange(true);
         if (m_attachments && !QThread::currentThread()->isInterruptionRequested()) {
-            while (m_network_ready && hasAttachmentCancellations()
-                   && !QThread::currentThread()->isInterruptionRequested()) {
+            while (hasAttachmentCancellations() && !QThread::currentThread()->isInterruptionRequested()) {
                 QSet<QString> paths;
                 {
                     std::lock_guard<std::mutex> lock(m_attachment_mutex);
@@ -551,7 +566,8 @@ private:
                 }
                 for (const auto &path : paths) {
                     QString error;
-                    if (!m_read_only && !m_attachments->cancel(path, m_pending_token, &error)) reportFailure(QStringLiteral("Attachments: ") + error);
+                    if (!m_read_only && !m_attachments->cancel(path, m_pending_token, &error, m_network_ready))
+                        reportFailure(QStringLiteral("Attachments: ") + error);
                 }
             }
             emitAttachmentStatuses();
@@ -584,6 +600,7 @@ private:
     QSet<QString> m_protected_documents;
     QSet<QString> m_live_pulls;
     bool m_live_scheduled{false};
+    bool m_manual_cycle_pending{false};
     bool m_live_push{false};
     bool m_live_reconcile{false};
     QString m_history_vault;

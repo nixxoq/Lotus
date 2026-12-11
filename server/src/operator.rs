@@ -228,6 +228,13 @@ fn validate_database(path: &Path, expected_schema: Option<i64>) -> Result<i64> {
     if expected_schema.is_some_and(|s| s != schema) || schema != 10 {
         return Err("Unsupported backup schema; use the matching Lotus server version".into());
     }
+    let mut migrations = db.prepare("SELECT version FROM _schema_migrations ORDER BY version")?;
+    let versions = migrations
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if versions != (1..=schema).collect::<Vec<_>>() {
+        return Err("Backup migration history is incomplete".into());
+    }
     let generation: String = db.query_row(
         "SELECT generation FROM server_recovery WHERE singleton=1",
         [],

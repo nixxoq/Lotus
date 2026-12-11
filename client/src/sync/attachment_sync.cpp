@@ -280,11 +280,12 @@ struct AttachmentSync::Impl {
         if (!save(r, &databaseError)) return fail(error, databaseError);
         return fail(error, message);
     }
-    bool cancelRow(Row &r, const QString &token, QString *error) {
+    bool cancelRow(Row &r, const QString &token, QString *error, bool remote_allowed = true) {
         if (r.status.state == "cancelled") return true;
         if (r.status.state == "published") return recordError(r, "Published attachments are immutable; cancellation is unavailable", error);
         r.status.state = "cancel_pending";
         if (!save(r, error)) return false;
+        if (!remote_allowed) return true;
         if ((r.direction == "upload" || r.direction == "restart_upload" || r.direction == "restore_upload")
             && !r.status.id.isEmpty()) {
             if (!binding(error)) return false;
@@ -590,7 +591,7 @@ QList<AttachmentStatus> AttachmentSync::statuses(QString *error) {
     return result;
 }
 
-bool AttachmentSync::cancel(const QString &path, const QString &token, QString *error) {
+bool AttachmentSync::cancel(const QString &path, const QString &token, QString *error, bool remote_allowed) {
     if (error) error->clear();
     if (!m->binding(error)) return false;
     Descriptor lock(regular(m->metadata+"/operation.lock",OpenMode::Create,false,error));
@@ -601,7 +602,7 @@ bool AttachmentSync::cancel(const QString &path, const QString &token, QString *
     for (auto &r : rows) if (r.status.path == path) {
         // Explicit cancellation supersedes an automatic restart after source mutation.
         if (r.direction == "restart_upload") r.direction = "upload";
-        return m->cancelRow(r,token,error);
+        return m->cancelRow(r, token, error, remote_allowed);
     }
     return fail(error,"Unknown attachment path");
 }

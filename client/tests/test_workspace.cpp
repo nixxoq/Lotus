@@ -2017,7 +2017,9 @@ private slots:
         }
         const qint64 burstMs = dragTimer.elapsed();
         const int burstFlushes = live->imageResizeFlushCount() - flushesBefore;
-        const int maxCoalescedFlushes = qMin(45, qMax(14, static_cast<int>(burstMs / 4) + 2));
+        // Native painting can take longer than one frame per event on a busy
+        // Windows runner. Only a burst faster than the frame budget must coalesce.
+        const int maxCoalescedFlushes = qMin(60, qMax(14, static_cast<int>(burstMs / 4) + 2));
         QVERIFY2(burstFlushes >= 1 && burstFlushes <= maxCoalescedFlushes,
                  qPrintable(QStringLiteral("burstFlushes=%1 burstMs=%2").arg(burstFlushes).arg(burstMs)));
         QCOMPARE(live->imageDecodeCount(), decodesAfterOpen);

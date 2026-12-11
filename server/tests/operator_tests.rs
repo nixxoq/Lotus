@@ -115,6 +115,27 @@ fn backup_deadline_and_failed_output_leave_no_staging() {
 }
 
 #[test]
+fn backup_rejects_incomplete_migration_history_without_running_migrations() {
+    let root = Root::new();
+    operator::initialize(&root.0).unwrap();
+    let conn = Connection::open(root.0.join("instance/server.sqlite")).unwrap();
+    conn.execute("DELETE FROM _schema_migrations WHERE version=2", [])
+        .unwrap();
+    let mut bytes = Vec::new();
+    assert!(operator::backup(&root.0, &mut bytes, Duration::from_secs(5)).is_err());
+    assert!(bytes.is_empty());
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM _schema_migrations WHERE version=2",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn restore_replays_each_persisted_publication_boundary() {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

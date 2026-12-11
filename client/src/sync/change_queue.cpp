@@ -509,6 +509,13 @@ bool ChangeQueue::stageServerGeneration(const QString &generation, const QString
                         "remote_deleted=0 WHERE local_id=?"));
                     query.addBindValue(binding.local);
                     if (!executeQuery(query)) return false;
+                    if (binding.deleted) {
+                        // Restore intentionally makes this note live again. Its old
+                        // file baseline no longer represents a projected current file.
+                        query.prepare(QStringLiteral("DELETE FROM sync_document_files WHERE document_id=?"));
+                        query.addBindValue(binding.local);
+                        if (!executeQuery(query)) return false;
+                    }
                 }
                 if (restored->deleted) continue;
                 query.prepare(QStringLiteral("INSERT INTO sync_replica_recovery(document_id) VALUES (?)"));

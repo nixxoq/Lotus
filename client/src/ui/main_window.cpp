@@ -2884,8 +2884,9 @@ void MainWindow::onSyncCompleted(int flushed, int pulled) {
             projection_failed = true;
         } else if (!document || document->deleted) {
             m_failed_checkpoint_projections.remove(id);
-        } else if (!materializeDocumentCheckpoint(*document)) {
-            projection_failed = true;
+        } else {
+            onRemoteDeltasApplied(id);
+            projection_failed = projection_failed || m_failed_checkpoint_projections.contains(id);
         }
     }
     clearResolvedProjectionError();
@@ -2961,6 +2962,27 @@ void MainWindow::onRemoteDeltasApplied(const QString &document_id) {
     if (!m_vault.resolvePath(metadata->relative_path, &path, &error)) {
         showProjectionError(error);
         return;
+    }
+    if (m_sync_worker && !vaultWriteRestricted()) {
+        bool exists = false;
+        if (!m_vault.fileExists(metadata->relative_path, &exists, &error)) {
+            showProjectionError(error);
+            return;
+        }
+        if (!exists) {
+            const auto baseline = m_change_queue.getDocumentFileHash(document_id);
+            if (!m_change_queue.lastError().isEmpty()) {
+                showProjectionError(m_change_queue.lastError());
+                return;
+            }
+            // An incoming projection can arrive after a local move or deletion.
+            // A known file's disappearance belongs to the next local inventory.
+            if (!baseline.isEmpty()) {
+                m_failed_checkpoint_projections.remove(document_id);
+                if (!session) m_sync_worker->requestLiveSync({}, false, true);
+                return;
+            }
+        }
     }
     const auto bytes = m_change_queue.getDocumentSnapshot(document_id);
     if (!m_change_queue.lastError().isEmpty()) {

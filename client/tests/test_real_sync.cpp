@@ -1610,6 +1610,8 @@ void TestRealSync::test_local_rename_and_delete_reach_second_client() {
     const QString bob_id = bob.changeQueue().getLocalDocumentId(before);
     QVERIFY(QDir(alice_dir.path()).mkpath(QStringLiteral("nested")));
     QVERIFY(QFile::rename(alice_dir.filePath(before), alice_dir.filePath(after)));
+    QVERIFY(QMetaObject::invokeMethod(&alice, "onRemoteDeltasApplied", Q_ARG(QString, local_id)));
+    QVERIFY(!QFile::exists(alice_dir.filePath(before)));
     alice.triggerSync();
     QTRY_COMPARE_WITH_TIMEOUT(alice.changeQueue().getServerDocumentId(after), server_id, 10000);
     QCOMPARE(alice.changeQueue().getLocalDocumentId(after), local_id);
@@ -1619,6 +1621,8 @@ void TestRealSync::test_local_rename_and_delete_reach_second_client() {
     QCOMPARE(bob.changeQueue().getLocalDocumentId(after), bob_id);
     QCOMPARE(bob.changeQueue().getServerDocumentId(after), server_id);
     QVERIFY(QFile::remove(alice_dir.filePath(after)));
+    QVERIFY(QMetaObject::invokeMethod(&alice, "onRemoteDeltasApplied", Q_ARG(QString, local_id)));
+    QVERIFY(!QFile::exists(alice_dir.filePath(after)));
     alice.triggerSync();
     QTRY_VERIFY_WITH_TIMEOUT(alice.changeQueue().document(local_id)->deleted, 10000);
     bob.triggerSync();

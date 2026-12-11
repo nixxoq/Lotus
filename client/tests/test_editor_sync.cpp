@@ -1648,11 +1648,26 @@ private slots:
             return labels.join(QStringLiteral(" | "));
         };
         QTRY_VERIFY2_WITH_TIMEOUT(stalled.hasPendingConnections(), qPrintable(status()), 3000);
+        auto *discovery = stalled.nextPendingConnection();
+        QVERIFY(discovery);
+        QTRY_VERIFY_WITH_TIMEOUT(discovery->peek(discovery->bytesAvailable()).contains("\r\n\r\n"), 3000);
+        const auto state_request = discovery->readAll();
+        QVERIFY(state_request.startsWith("GET /api/v1/server-state HTTP/"));
+        QVERIFY(!state_request.toLower().contains("authorization:"));
+        const QByteArray generation = "dfac9694-963a-4b4b-8e23-fb3fbfbdda65";
+        const auto state = QJsonDocument(QJsonObject{{"generation", QString::fromLatin1(generation)},
+            {"restore_protocol", 1}, {"restored", false}}).toJson(QJsonDocument::Compact);
+        discovery->write("HTTP/1.1 200 OK\r\nConnection: close\r\nX-Lotus-Generation: " + generation
+                         + "\r\nContent-Length: " + QByteArray::number(state.size()) + "\r\n\r\n" + state);
+        discovery->disconnectFromHost();
+        QTRY_VERIFY2_WITH_TIMEOUT(stalled.hasPendingConnections(), qPrintable(status()), 3000);
         auto *request = stalled.nextPendingConnection();
         QVERIFY(request);
-        QTRY_VERIFY_WITH_TIMEOUT(request->bytesAvailable() > 0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(request->peek(request->bytesAvailable()).contains("\r\n\r\n"), 3000);
         const QByteArray first_request = request->readAll();
+        QVERIFY(first_request.startsWith("GET /api/v1/vaults/7acfd816-e42d-4ad2-a304-08f6b083de55/documents HTTP/"));
         QVERIFY(first_request.contains("Bearer secret-token"));
+        QVERIFY(first_request.toLower().contains("x-lotus-generation: " + generation));
         auto cursor = window.editor()->textCursor();
         cursor.movePosition(QTextCursor::End);
         cursor.insertText(QStringLiteral(" saved"));
