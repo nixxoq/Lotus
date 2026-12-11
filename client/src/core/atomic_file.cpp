@@ -50,9 +50,21 @@ bool unsupportedRenameFlags() {
     return errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS;
 }
 
-int publishStagedFile(int transaction, int directory, const QByteArray &name) {
+bool unsupportedHardLinks() {
+    return errno == EOPNOTSUPP || errno == ENOSYS || errno == EPERM || errno == EXDEV;
+}
+
+bool hardLinkUnsupportedError(QString *error, const QString &operation) {
+    *error = operation + QStringLiteral(": filesystem does not support renameat2 flags or hard links (")
+        + QString::fromLocal8Bit(std::strerror(errno)) + QLatin1Char(')');
+    return false;
+}
+
+int publishStagedFile(int transaction, int directory, const QByteArray &name, bool *used_fallback = nullptr) {
+    if (used_fallback) *used_fallback = false;
     if (::renameat2(transaction, "data", directory, name.constData(), RENAME_NOREPLACE) == 0) return 0;
     if (!unsupportedRenameFlags()) return -1;
+    if (used_fallback) *used_fallback = true;
     // linkat refuses even a racing destination. Keep the staged inode in the recovery journal.
     return ::linkat(transaction, "data", directory, name.constData(), 0);
 }
@@ -251,10 +263,89 @@ bool readManifest(int directory, QJsonObject *manifest, QString *error) {
     return true;
 }
 
+bool replaceStagedFile(int transaction, int directory, const QByteArray &name, bool *missing, QString *error) {
+    struct stat before{};
+    if (::fstatat(directory, name.constData(), &before, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno == ENOENT) { *missing = true; return false; }
+        return nativeError(error, QStringLiteral("safe publication failed"));
+    }
+    if (!S_ISREG(before.st_mode)) {
+        *error = QStringLiteral("Destination changed to a non-regular entry during publication; it was left unchanged");
+        return false;
+    }
+    // Pin the existing destination inode inside the recovery transaction before replacing its directory entry.
+    if (::linkat(directory, name.constData(), transaction, "displaced", 0) != 0) {
+        if (errno == ENOENT) { *missing = true; return false; }
+        const int link_errno = errno;
+        if (link_errno == EPERM) {
+            struct stat recheck{};
+            if (::fstatat(directory, name.constData(), &recheck, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(recheck.st_mode)) {
+                *error = QStringLiteral("Destination changed to a non-regular entry during publication; it was left unchanged");
+                return false;
+            }
+            errno = link_errno;
+        }
+        if (unsupportedHardLinks()) return hardLinkUnsupportedError(error, QStringLiteral("safe publication failed"));
+        return nativeError(error, QStringLiteral("safe publication failed"));
+    }
+    struct stat linked{};
+    if (::fstatat(transaction, "displaced", &linked, AT_SYMLINK_NOFOLLOW) != 0) {
+        const int saved_errno = errno;
+        ::unlinkat(transaction, "displaced", 0);
+        errno = saved_errno;
+        return nativeError(error, QStringLiteral("inspect displaced destination failed"));
+    }
+    if (!S_ISREG(linked.st_mode)) {
+        ::unlinkat(transaction, "displaced", 0);
+        *error = QStringLiteral("Destination changed to a non-regular entry during publication; it was left unchanged");
+        return false;
+    }
+    Descriptor displaced_fd(::openat(transaction, "displaced", O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+    if (displaced_fd.value < 0) {
+        const int saved_errno = errno;
+        ::unlinkat(transaction, "displaced", 0);
+        errno = saved_errno;
+        return nativeError(error, QStringLiteral("open displaced destination failed"));
+    }
+    struct stat opened{};
+    if (::fstat(displaced_fd.value, &opened) != 0 || !S_ISREG(opened.st_mode)) {
+        ::unlinkat(transaction, "displaced", 0);
+        *error = QStringLiteral("Destination changed to a non-regular entry during publication; it was left unchanged");
+        return false;
+    }
+    if (!syncChecked(displaced_fd.value, error) || !closeChecked(displaced_fd, error)
+        || !syncChecked(transaction, error)) {
+        ::unlinkat(transaction, "displaced", 0);
+        return false;
+    }
+    if (::renameat(transaction, "data", directory, name.constData()) != 0) {
+        const int saved_errno = errno;
+        ::unlinkat(transaction, "displaced", 0);
+        errno = saved_errno;
+        return nativeError(error, QStringLiteral("safe publication failed"));
+    }
+    if (::renameat(transaction, "displaced", transaction, "data") != 0) {
+        return nativeError(error, QStringLiteral("finalize displaced recovery entry failed"));
+    }
+    return true;
+}
+
 bool finishPending(RecoveryDirectories &dirs, const QByteArray &name, int transaction,
                    const QJsonObject &manifest, QString *preserved, QString *error, bool *nonregular = nullptr) {
     struct stat entry{};
-    const int inspected = ::fstatat(transaction, "data", &entry, AT_SYMLINK_NOFOLLOW);
+    int inspected = ::fstatat(transaction, "data", &entry, AT_SYMLINK_NOFOLLOW);
+    if (inspected < 0 && errno == ENOENT) {
+        struct stat fallback{};
+        const int fallback_inspected = ::fstatat(transaction, "displaced", &fallback, AT_SYMLINK_NOFOLLOW);
+        if (fallback_inspected < 0 && errno != ENOENT)
+            return nativeError(error, QStringLiteral("inspect displaced pending entry failed"));
+        if (fallback_inspected == 0) {
+            // Crash occurred after fallback renameat(data -> dest) and before normalizing displaced -> data.
+            if (::renameat(transaction, "displaced", transaction, "data") != 0)
+                return nativeError(error, QStringLiteral("normalize displaced pending entry failed"));
+            inspected = ::fstatat(transaction, "data", &entry, AT_SYMLINK_NOFOLLOW);
+        }
+    }
     if (inspected < 0 && errno != ENOENT) return nativeError(error, QStringLiteral("inspect pending entry failed"));
     const bool regular = inspected == 0 && S_ISREG(entry.st_mode);
     if (inspected == 0 && !regular) {
@@ -292,6 +383,10 @@ bool finishPending(RecoveryDirectories &dirs, const QByteArray &name, int transa
                 *preserved = QDir(dirs.path).filePath(QString::fromLatin1(visible));
                 if (!syncChecked(dirs.recovery.value, error)) return false;
             }
+        } else {
+            // Crash occurred before fallback publication replaced destination; drop any backup link to the live file.
+            if (::unlinkat(transaction, "displaced", 0) != 0 && errno != ENOENT)
+                return nativeError(error, QStringLiteral("clean up unlinked backup failed"));
         }
         if (!closeChecked(data, error)) return false;
     }
@@ -449,7 +544,45 @@ SaveResult changePath(const QString &source_path, const QString &dest_path,
         ? ::renameat2(from.directory.value, from.name.constData(), transaction.value, "data", RENAME_NOREPLACE)
         : ::renameat2(from.directory.value, from.name.constData(), to.directory.value, to.name.constData(), RENAME_NOREPLACE);
     if (renamed != 0) {
-        nativeError(&result.error_message, QStringLiteral("safe file operation failed")); return result;
+        if (!unsupportedRenameFlags()) {
+            nativeError(&result.error_message, QStringLiteral("safe file operation failed")); return result;
+        }
+        if (remove) {
+            struct stat occupied{};
+            if (::fstatat(transaction.value, "data", &occupied, AT_SYMLINK_NOFOLLOW) == 0) {
+                errno = EEXIST;
+                nativeError(&result.error_message, QStringLiteral("safe file operation failed")); return result;
+            }
+            if (errno != ENOENT) {
+                nativeError(&result.error_message, QStringLiteral("inspect pending file operation failed")); return result;
+            }
+            // Private transaction directory under exclusive recovery lock; preserves atomic quarantine of symlinks.
+            if (::renameat(from.directory.value, from.name.constData(), transaction.value, "data") != 0) {
+                nativeError(&result.error_message, QStringLiteral("safe file operation failed")); return result;
+            }
+        } else {
+            // linkat refuses an existing or racing destination without following symlinks.
+            if (::linkat(from.directory.value, from.name.constData(), to.directory.value, to.name.constData(), 0) != 0) {
+                const int link_errno = errno;
+                if (link_errno == EPERM) {
+                    struct stat recheck{};
+                    if (::fstatat(from.directory.value, from.name.constData(), &recheck, AT_SYMLINK_NOFOLLOW) == 0
+                        && S_ISDIR(recheck.st_mode)) {
+                        errno = EISDIR;
+                        nativeError(&result.error_message, QStringLiteral("safe file operation failed")); return result;
+                    }
+                    errno = link_errno;
+                }
+                if (unsupportedHardLinks()) {
+                    hardLinkUnsupportedError(&result.error_message, QStringLiteral("safe file operation failed")); return result;
+                }
+                nativeError(&result.error_message, QStringLiteral("safe file operation failed")); return result;
+            }
+            if (!syncChecked(to.directory.value, &result.error_message)) return result;
+            if (::unlinkat(from.directory.value, from.name.constData(), 0) != 0 && errno != ENOENT) {
+                nativeError(&result.error_message, QStringLiteral("remove original name after move failed")); return result;
+            }
+        }
     }
     struct stat moved{};
     const int inspected = ::fstatat(remove ? transaction.value : to.directory.value,
@@ -643,8 +776,32 @@ bool relocateArchiveEntry(int from, const QByteArray &name, int to, const QByteA
     if (!sameArchiveEntry(source, expected)) {
         *error = QStringLiteral("Archive source changed; retained data left untouched"); return false;
     }
-    if (::renameat2(from, name.constData(), to, destination.constData(), RENAME_NOREPLACE) != 0)
-        return nativeError(error, QStringLiteral("relocate recovery inode failed"));
+    if (::renameat2(from, name.constData(), to, destination.constData(), RENAME_NOREPLACE) != 0) {
+        if (!unsupportedRenameFlags()) return nativeError(error, QStringLiteral("relocate recovery inode failed"));
+        if (S_ISDIR(source.st_mode)) {
+            if (::fstatat(to, destination.constData(), &target, AT_SYMLINK_NOFOLLOW) == 0) {
+                errno = EEXIST;
+                return nativeError(error, QStringLiteral("relocate recovery inode failed"));
+            }
+            if (errno != ENOENT) return nativeError(error, QStringLiteral("inspect archive destination failed"));
+            if (::renameat(from, name.constData(), to, destination.constData()) != 0)
+                return nativeError(error, QStringLiteral("relocate recovery inode failed"));
+        } else {
+            if (::linkat(from, name.constData(), to, destination.constData(), 0) != 0) {
+                if (errno == EEXIST && ::fstatat(to, destination.constData(), &target, AT_SYMLINK_NOFOLLOW) == 0
+                    && sameArchiveEntry(target, expected)) {
+                    // Interrupted resume after linkat and before unlinkat; finish removing the old name.
+                } else if (unsupportedHardLinks()) {
+                    return hardLinkUnsupportedError(error, QStringLiteral("relocate recovery inode failed"));
+                } else {
+                    return nativeError(error, QStringLiteral("relocate recovery inode failed"));
+                }
+            }
+            if (!syncChecked(to, error)) return false;
+            if (::unlinkat(from, name.constData(), 0) != 0 && errno != ENOENT)
+                return nativeError(error, QStringLiteral("unlink relocated recovery entry failed"));
+        }
+    }
     if (::fstatat(to, destination.constData(), &target, AT_SYMLINK_NOFOLLOW) != 0 || !sameArchiveEntry(target, expected)) {
         *error = QStringLiteral("Archive entry changed during relocation; captured entry retained"); return false;
     }
@@ -847,12 +1004,32 @@ SaveResult AtomicFile::writeAtomicPreserving(const QString &dest_path, const QBy
     bool published = false;
     bool exchange = exists;
     for (int attempt = 0; attempt < 4; ++attempt) {
-        const int publication = exchange
-            ? ::renameat2(transaction.value, "data", parent.directory.value, parent.name.constData(), RENAME_EXCHANGE)
-            : publishStagedFile(transaction.value, parent.directory.value, parent.name);
-        if (publication == 0) { published = true; break; }
-        if (exchange && errno == ENOENT) { exchange = false; continue; }
-        if (!exchange && errno == EEXIST && overwrite_existing) { exchange = true; continue; }
+        if (exchange) {
+            if (::renameat2(transaction.value, "data", parent.directory.value, parent.name.constData(), RENAME_EXCHANGE) == 0) {
+                published = true;
+                break;
+            }
+            if (errno == ENOENT) { exchange = false; continue; }
+            if (unsupportedRenameFlags()) {
+                bool missing = false;
+                if (replaceStagedFile(transaction.value, parent.directory.value, parent.name, &missing, &result.error_message)) {
+                    published = true;
+                    break;
+                }
+                if (missing) { exchange = false; continue; }
+                return result;
+            }
+            nativeError(&result.error_message, QStringLiteral("safe publication failed")); return result;
+        }
+        bool used_fallback = false;
+        if (publishStagedFile(transaction.value, parent.directory.value, parent.name, &used_fallback) == 0) {
+            published = true;
+            break;
+        }
+        if (errno == EEXIST && overwrite_existing) { exchange = true; continue; }
+        if (used_fallback && unsupportedHardLinks()) {
+            hardLinkUnsupportedError(&result.error_message, QStringLiteral("safe publication failed")); return result;
+        }
         nativeError(&result.error_message, QStringLiteral("safe publication failed")); return result;
     }
     if (!published) { result.error_message = QStringLiteral("Destination kept changing during publication; pending write retained"); return result; }
@@ -958,7 +1135,11 @@ SaveResult AtomicFile::importFile(const QString &source_path, const QString &des
         {"expected_hash", QStringLiteral("")}, {"replacement_hash", QString::fromLatin1(hash.result().toHex())}};
     auto intent = createFile(transaction.value, "manifest.json", QJsonDocument(record).toJson(QJsonDocument::Compact), 0600, &result.error_message);
     if (intent.value < 0 || !closeChecked(intent, &result.error_message) || !syncChecked(transaction.value, &result.error_message)) return result;
-    if (publishStagedFile(transaction.value, target.directory.value, target.name) != 0) {
+    bool used_fallback = false;
+    if (publishStagedFile(transaction.value, target.directory.value, target.name, &used_fallback) != 0) {
+        if (used_fallback && unsupportedHardLinks()) {
+            hardLinkUnsupportedError(&result.error_message, QStringLiteral("publish imported attachment failed")); return result;
+        }
         nativeError(&result.error_message, QStringLiteral("publish imported attachment failed")); return result;
     }
     result.preserved_path = destination;
@@ -1095,7 +1276,19 @@ SaveResult AtomicFile::archiveReviewed(const QString &allowed_root, const QStrin
     auto stage = createFile(dirs.recovery.value, stage_name, bytes, 0600, &result.error_message);
     if (stage.value < 0 || !closeChecked(stage, &result.error_message)) return result;
     if (::renameat2(dirs.recovery.value, stage_name.constData(), dirs.recovery.value, ".archive", RENAME_NOREPLACE) != 0) {
-        nativeError(&result.error_message, QStringLiteral("publish archive intent failed")); return result;
+        if (!unsupportedRenameFlags()) {
+            nativeError(&result.error_message, QStringLiteral("publish archive intent failed")); return result;
+        }
+        if (::linkat(dirs.recovery.value, stage_name.constData(), dirs.recovery.value, ".archive", 0) != 0) {
+            if (unsupportedHardLinks()) {
+                hardLinkUnsupportedError(&result.error_message, QStringLiteral("publish archive intent failed")); return result;
+            }
+            nativeError(&result.error_message, QStringLiteral("publish archive intent failed")); return result;
+        }
+        if (!syncChecked(dirs.recovery.value, &result.error_message)) return result;
+        if (::unlinkat(dirs.recovery.value, stage_name.constData(), 0) != 0 && errno != ENOENT) {
+            nativeError(&result.error_message, QStringLiteral("clean up staged archive intent failed")); return result;
+        }
     }
     if (!syncChecked(dirs.recovery.value, &result.error_message)
         || !resumeArchive(dirs, &result.error_message)) return result;

@@ -32,6 +32,8 @@ bool failArchiveRename = false;
 int archiveCrashPhase = 0;
 QString archiveCrashRecovery;
 int crashPublication = 0;
+int crashReplacePhase = 0;
+bool failDisplacedNormalize = false;
 QByteArray digest(const QByteArray &bytes) { return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256); }
 bool writeFile(const QString &path, const QByteArray &bytes) {
     QFile file(path);
@@ -73,11 +75,32 @@ extern "C" int __wrap_renameat2(int from, const char *source, int to, const char
     if (result == 0 && crashPublication == 2) std::_Exit(72);
     return result;
 }
+extern "C" int __real_renameat(int, const char *, int, const char *);
+extern "C" int __wrap_renameat(int from, const char *source, int to, const char *destination) {
+    if (failDisplacedNormalize && QByteArray(source) == "displaced" && QByteArray(destination) == "data") {
+        failDisplacedNormalize = false;
+        errno = EIO;
+        return -1;
+    }
+    const int result = __real_renameat(from, source, to, destination);
+    if (result == 0 && unsupportedRename) {
+        if (crashReplacePhase == 3 && QByteArray(source) == "data") std::_Exit(73);
+        if (crashReplacePhase == 4 && QByteArray(source) == "displaced" && QByteArray(destination) == "data") std::_Exit(74);
+        if (afterPublication && QByteArray(source) == "displaced" && QByteArray(destination) == "data") {
+            auto callback = std::move(afterPublication); afterPublication = {}; callback();
+        }
+    }
+    return result;
+}
 extern "C" int __real_linkat(int, const char *, int, const char *, int);
 extern "C" int __wrap_linkat(int from, const char *source, int to, const char *destination, int flags) {
     if (unsupportedLink) { errno = EOPNOTSUPP; return -1; }
+    if (unsupportedRename && crashReplacePhase == 1 && QByteArray(destination) == "displaced") std::_Exit(71);
     const int result = __real_linkat(from, source, to, destination, flags);
-    if (result == 0 && unsupportedRename && afterPublication) { auto callback = std::move(afterPublication); afterPublication = {}; callback(); }
+    if (result == 0 && unsupportedRename && crashReplacePhase == 2 && QByteArray(destination) == "displaced") std::_Exit(72);
+    if (result == 0 && unsupportedRename && afterPublication && QByteArray(destination) != "displaced") {
+        auto callback = std::move(afterPublication); afterPublication = {}; callback();
+    }
     if (result == 0 && unsupportedRename && crashPublication == 2) std::_Exit(72);
     return result;
 }
@@ -136,14 +159,50 @@ private slots:
         }
     }
     void publicationOnSelectedFilesystem() {
-        QTemporaryDir root(QDir(qEnvironmentVariable("LOTUS_TEST_FILESYSTEM_ROOT", QDir::tempPath())).filePath("lotus-publish-XXXXXX"));
+        const QString base = qEnvironmentVariable("LOTUS_TEST_FILESYSTEM_ROOT", QDir::tempPath());
+        QTemporaryDir root(QDir(base).filePath("lotus-publish-XXXXXX"));
+        QTemporaryDir outside(QDir(base).filePath("lotus-archive-XXXXXX"));
         QVERIFY(root.isValid());
+        QVERIFY(outside.isValid());
         const auto target = root.filePath("assets/image.png"), recovery = root.filePath("recovery");
         const auto saved = core::AtomicFile::writeAtomicPreserving(target, "image bytes", recovery, {}, false);
         QVERIFY2(saved.success, qPrintable(saved.error_message));
         QCOMPARE(readFile(target), QByteArray("image bytes"));
         QVERIFY(!core::AtomicFile::writeAtomicPreserving(target, "replacement", recovery, {}, false).success);
         QCOMPARE(readFile(target), QByteArray("image bytes"));
+
+        const auto note = root.filePath("notes/doc.md");
+        const auto created = core::AtomicFile::writeAtomicPreserving(note, "v1", recovery, {}, true);
+        QVERIFY2(created.success, qPrintable(created.error_message));
+        QCOMPARE(readFile(note), QByteArray("v1"));
+        const auto updated = core::AtomicFile::writeAtomicPreserving(note, "v2", recovery, digest("v1"), true);
+        QVERIFY2(updated.success, qPrintable(updated.error_message));
+        QCOMPARE(readFile(note), QByteArray("v2"));
+        const auto displaced = core::AtomicFile::writeAtomicPreserving(note, "v3", recovery, digest("stale"), true);
+        QVERIFY2(displaced.success, qPrintable(displaced.error_message));
+        QCOMPARE(readFile(note), QByteArray("v3"));
+        QVERIFY(!displaced.preserved_path.isEmpty());
+        QCOMPARE(readFile(displaced.preserved_path), QByteArray("v2"));
+
+        const auto renamed = root.filePath("notes/renamed.md");
+        const auto moved = core::AtomicFile::movePreserving(note, renamed, root.path(), recovery);
+        QVERIFY2(moved.success, qPrintable(moved.error_message));
+        QVERIFY(!QFileInfo::exists(note));
+        QCOMPARE(readFile(renamed), QByteArray("v3"));
+
+        const auto removed = core::AtomicFile::removePreserving(renamed, root.path(), recovery);
+        QVERIFY2(removed.success, qPrintable(removed.error_message));
+        QVERIFY(!QFileInfo::exists(renamed));
+        QVERIFY(!removed.preserved_path.isEmpty());
+        QCOMPARE(readFile(removed.preserved_path), QByteArray("v3"));
+
+        const auto bundle = outside.filePath("bundle");
+        const auto review = core::AtomicFile::reviewArchive(root.path(), recovery, bundle);
+        QVERIFY2(review.success, qPrintable(review.error_message));
+        const auto archived = core::AtomicFile::archiveReviewed(root.path(), recovery, bundle, review.revision);
+        QVERIFY2(archived.success, qPrintable(archived.error_message));
+        QVERIFY(!retainedFiles(bundle).isEmpty());
+
         const auto recovered = core::AtomicFile::recoverPendingWrites(root.path(), recovery);
         QVERIFY2(recovered.success, qPrintable(recovered.error_message));
     }
@@ -299,7 +358,7 @@ private slots:
         QVERIFY(!vault.readFile("linked.bin", &bytes, &error, 100));
         QVERIFY(bytes.isEmpty());
     }
-    void cleanup() { beforePublication = {}; afterPublication = {}; afterArchiveRetained = {}; beforeArchiveVisible = {}; unsupportedRename = false; unsupportedRenameError = ENOSYS; unsupportedLink = false; failDirectorySync = false; failClose = false; zeroWrite = false; noSpaceWrite = false; failArchiveRename = false; archiveCrashPhase = 0; archiveCrashRecovery.clear(); }
+    void cleanup() { beforePublication = {}; afterPublication = {}; afterArchiveRetained = {}; beforeArchiveVisible = {}; unsupportedRename = false; unsupportedRenameError = ENOSYS; unsupportedLink = false; failDirectorySync = false; failClose = false; zeroWrite = false; noSpaceWrite = false; failArchiveRename = false; archiveCrashPhase = 0; archiveCrashRecovery.clear(); crashReplacePhase = 0; failDisplacedNormalize = false; }
     void archivePreservesLateDescriptorAndMappedWrites() {
         QTemporaryDir root, outside;
         const auto note = root.filePath("note.md"), recovery = root.filePath("recovery");
@@ -617,14 +676,198 @@ private slots:
         const auto recovery = root.filePath("recovery");
         QVERIFY(writeFile(target, "external"));
         unsupportedRename = true;
+        unsupportedLink = true;
         const auto result = core::AtomicFile::writeAtomicPreserving(target, "replacement", recovery, {});
         unsupportedRename = false;
+        unsupportedLink = false;
         QVERIFY(!result.success);
+        QVERIFY(result.error_message.contains("hard links", Qt::CaseInsensitive));
         QCOMPARE(readFile(target), QByteArray("external"));
         QVERIFY(core::AtomicFile::recoverPendingWrites(root.path(), recovery).success);
         const auto retained = retainedFiles(recovery + "/.retained");
         QCOMPARE(retained.size(), 1);
         QCOMPARE(readFile(retained.first()), QByteArray("replacement"));
+    }
+    void overwritePublicationWithoutRenameFlags_data() {
+        QTest::addColumn<int>("failure");
+        QTest::newRow("fuse-einval") << EINVAL;
+        QTest::newRow("unsupported") << EOPNOTSUPP;
+        QTest::newRow("no-syscall") << ENOSYS;
+    }
+    void overwritePublicationWithoutRenameFlags() {
+        QFETCH(int, failure);
+        QTemporaryDir root;
+        const auto target = root.filePath("note.md");
+        const auto recovery = root.filePath("recovery");
+        QVERIFY(writeFile(target, "external"));
+        QVERIFY(::chmod(QFile::encodeName(target), 0640) == 0);
+        const int external_fd = ::open(QFile::encodeName(target), O_WRONLY);
+        QVERIFY(external_fd >= 0);
+        unsupportedRename = true;
+        unsupportedRenameError = failure;
+        const auto result = core::AtomicFile::writeAtomicPreserving(target, "replacement", recovery, digest("stale"));
+        QVERIFY2(result.success, qPrintable(result.error_message));
+        QCOMPARE(readFile(target), QByteArray("replacement"));
+        QVERIFY(!result.preserved_path.isEmpty());
+        QCOMPARE(readFile(result.preserved_path), QByteArray("external"));
+        struct stat published_stat{};
+        QVERIFY(::stat(QFile::encodeName(target), &published_stat) == 0);
+        QCOMPARE(published_stat.st_mode & 0777, mode_t(0640));
+        QCOMPARE(published_stat.st_nlink, nlink_t(1));
+        QCOMPARE(::write(external_fd, "late", 4), ssize_t(4));
+        QCOMPARE(::close(external_fd), 0);
+        QCOMPARE(readFile(target), QByteArray("replacement"));
+        QCOMPARE(readFile(result.preserved_path), QByteArray("laternal"));
+        const auto retained = retainedFiles(recovery + "/.retained");
+        QCOMPARE(retained.size(), 1);
+        QCOMPARE(readFile(retained.first()), QByteArray("laternal"));
+        QVERIFY2(core::AtomicFile::recoverPendingWrites(root.path(), recovery).success, "Replay must succeed without rename flags");
+    }
+    void overwriteFallbackSurvivesCrash_data() {
+        QTest::addColumn<int>("phase");
+        QTest::newRow("before-link") << 1;
+        QTest::newRow("after-link-before-rename") << 2;
+        QTest::newRow("after-rename-before-normalize") << 3;
+        QTest::newRow("after-normalize") << 4;
+    }
+    void overwriteFallbackSurvivesCrash() {
+        QFETCH(int, phase);
+        QTemporaryDir root;
+        const auto target = root.filePath("note.md");
+        const auto recovery = root.filePath("recovery");
+        QVERIFY(writeFile(target, "external-before-crash"));
+        QProcess child;
+        child.start(QCoreApplication::applicationFilePath(), {"--crash-replace", root.path(), QString::number(phase)});
+        QVERIFY(child.waitForFinished(30000));
+        QCOMPARE(child.exitCode(), 70 + phase);
+        if (phase >= 3) {
+            QCOMPARE(readFile(target), QByteArray("replacement"));
+            QVERIFY(writeFile(target, "newer-external"));
+        } else {
+            QCOMPARE(readFile(target), QByteArray("external-before-crash"));
+        }
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        const auto recovered = core::AtomicFile::recoverPendingWrites(root.path(), recovery);
+        QVERIFY2(recovered.success, qPrintable(recovered.error_message));
+        QVERIFY(QDir(recovery + "/.pending").entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+        const auto retained = retainedFiles(recovery + "/.retained");
+        QCOMPARE(retained.size(), 1);
+        if (phase >= 3) {
+            QCOMPARE(readFile(target), QByteArray("newer-external"));
+            QCOMPARE(readFile(retained.first()), QByteArray("external-before-crash"));
+            QVERIFY(!recovered.preserved_path.isEmpty());
+            QCOMPARE(readFile(recovered.preserved_path), QByteArray("external-before-crash"));
+        } else {
+            QCOMPARE(readFile(target), QByteArray("external-before-crash"));
+            struct stat target_stat{};
+            QVERIFY(::stat(QFile::encodeName(target), &target_stat) == 0);
+            QCOMPARE(target_stat.st_nlink, nlink_t(1));
+            QCOMPARE(readFile(retained.first()), QByteArray("replacement"));
+            QVERIFY(QDir(recovery).entryList({"*.md"}, QDir::Files).isEmpty());
+        }
+    }
+    void overwriteFallbackRejectsNonregularSubstitution_data() {
+        QTest::addColumn<bool>("directory");
+        QTest::newRow("late-symlink") << false;
+        QTest::newRow("late-directory") << true;
+    }
+    void overwriteFallbackRejectsNonregularSubstitution() {
+        QFETCH(bool, directory);
+        QTemporaryDir root, outside;
+        const auto target = root.filePath("note.md");
+        const auto recovery = root.filePath("recovery");
+        const auto untouched = outside.filePath("untouched.md");
+        QVERIFY(writeFile(target, "baseline"));
+        QVERIFY(writeFile(untouched, "outside"));
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        beforePublication = [&] {
+            QVERIFY(QFile::remove(target));
+            if (directory) {
+                QVERIFY(QDir().mkdir(target));
+                QVERIFY(writeFile(target + "/nested.md", "directory-entry"));
+            } else {
+                QVERIFY(QFile::link(untouched, target));
+            }
+        };
+        const auto failed = core::AtomicFile::writeAtomicPreserving(target, "replacement", recovery, digest("baseline"));
+        QVERIFY(!failed.success);
+        QCOMPARE(readFile(untouched), QByteArray("outside"));
+        if (directory) {
+            QVERIFY(QFileInfo(target).isDir());
+            QCOMPARE(readFile(target + "/nested.md"), QByteArray("directory-entry"));
+        } else {
+            QVERIFY(QFileInfo(target).isSymLink());
+        }
+        QVERIFY2(core::AtomicFile::recoverPendingWrites(root.path(), recovery).success, "Recovery must succeed after rejected substitution");
+        QCOMPARE(readFile(untouched), QByteArray("outside"));
+    }
+    void metadataAndArchiveWithoutRenameFlags_data() {
+        QTest::addColumn<int>("failure");
+        QTest::newRow("fuse-einval") << EINVAL;
+        QTest::newRow("unsupported") << EOPNOTSUPP;
+        QTest::newRow("no-syscall") << ENOSYS;
+    }
+    void metadataAndArchiveWithoutRenameFlags() {
+        QFETCH(int, failure);
+        QTemporaryDir root, outside;
+        const auto recovery = root.filePath("recovery");
+        const auto source = root.filePath("note.md");
+        const auto renamed = root.filePath("nested/renamed.md");
+        const auto colliding = root.filePath("existing.md");
+        QVERIFY(writeFile(source, "baseline"));
+        QVERIFY(writeFile(colliding, "other"));
+        const int writer = ::open(QFile::encodeName(source), O_WRONLY);
+        QVERIFY(writer >= 0);
+        unsupportedRename = true;
+        unsupportedRenameError = failure;
+
+        // Racing collision on movePreserving must keep both files untouched.
+        beforePublication = [&] { QVERIFY(writeFile(root.filePath("raced.md"), "raced-other")); };
+        const auto collided = core::AtomicFile::movePreserving(source, root.filePath("raced.md"), root.path(), recovery);
+        QVERIFY(!collided.success);
+        QCOMPARE(readFile(source), QByteArray("baseline"));
+        QCOMPARE(readFile(root.filePath("raced.md")), QByteArray("raced-other"));
+
+        // Successful movePreserving retains open-FD writes.
+        const auto moved = core::AtomicFile::movePreserving(source, renamed, root.path(), recovery);
+        QVERIFY2(moved.success, qPrintable(moved.error_message));
+        QVERIFY(!QFileInfo::exists(source));
+        QCOMPARE(readFile(renamed), QByteArray("baseline"));
+        QCOMPARE(::write(writer, "late", 4), ssize_t(4));
+        QCOMPARE(::close(writer), 0);
+        QCOMPARE(readFile(renamed), QByteArray("lateline"));
+
+        // Late symlink substitution on removePreserving must never follow outside target.
+        const auto external = outside.filePath("outside.md");
+        const auto victim = root.filePath("victim.md");
+        QVERIFY(writeFile(external, "outside"));
+        QVERIFY(writeFile(victim, "victim"));
+        beforePublication = [&] {
+            QVERIFY(QFile::remove(victim));
+            QVERIFY(QFile::link(external, victim));
+        };
+        const auto symlink_removed = core::AtomicFile::removePreserving(victim, root.path(), recovery);
+        QVERIFY(!symlink_removed.success);
+        QCOMPARE(readFile(external), QByteArray("outside"));
+        QVERIFY(QFileInfo(symlink_removed.preserved_path + "/data").isSymLink());
+
+        // Normal removePreserving and recovery archive without rename flags.
+        const auto removed = core::AtomicFile::removePreserving(renamed, root.path(), recovery);
+        QVERIFY2(removed.success, qPrintable(removed.error_message));
+        QVERIFY(!QFileInfo::exists(renamed));
+        QCOMPARE(readFile(removed.preserved_path), QByteArray("lateline"));
+
+        const auto bundle = outside.filePath("bundle");
+        const auto review = core::AtomicFile::reviewArchive(root.path(), recovery, bundle);
+        QVERIFY2(review.success, qPrintable(review.error_message));
+        const auto archived = core::AtomicFile::archiveReviewed(root.path(), recovery, bundle, review.revision);
+        QVERIFY2(archived.success, qPrintable(archived.error_message));
+        QVERIFY(!QFileInfo::exists(recovery + "/.archive"));
+        QCOMPARE(core::AtomicFile::retainedInventory(root.path(), recovery).transaction_count, quint64(0));
+        QVERIFY(!retainedFiles(bundle).isEmpty());
+        QVERIFY2(core::AtomicFile::recoverPendingWrites(root.path(), recovery).success, "Post-archive replay must succeed");
     }
     void noopStillChecksDirectoryDurability() {
         QTemporaryDir root;
@@ -1084,6 +1327,13 @@ private slots:
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (app.arguments().size() == 4 && app.arguments().at(1) == "--crash-replace") {
+        unsupportedRename = true;
+        unsupportedRenameError = EINVAL;
+        crashReplacePhase = app.arguments().at(3).toInt();
+        const auto root = app.arguments().at(2);
+        return core::AtomicFile::writeAtomicPreserving(root + "/note.md", "replacement", root + "/recovery", {}).success ? 90 : 91;
+    }
     if (app.arguments().size() == 4 && app.arguments().at(1) == "--crash-link") {
         unsupportedRename = true;
         unsupportedRenameError = EINVAL;
