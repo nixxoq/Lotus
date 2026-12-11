@@ -2,9 +2,7 @@
 #include "core/atomic_file.hpp"
 #include "core/vault.hpp"
 #include "core/windows_file.hpp"
-#include "sync/attachment_sync.hpp"
 #include "sync/credential_store.hpp"
-#include "sync/http_transport.hpp"
 #include "sync/uri_handler_windows.hpp"
 
 #include <QDir>
@@ -397,16 +395,15 @@ private slots:
         QCOMPARE(current.transaction_count, quint64(0));
     }
 
-    void attachmentSyncOpensOnWindows() {
+    void writableDirectoryAllowsOwnershipCheckAndHidesLotus() {
         QTemporaryDir root;
         QVERIFY(root.isValid());
-        auto transport = std::make_shared<lotus_sync::HttpSyncTransport>(QUrl(QStringLiteral("http://127.0.0.1:8080")));
-        lotus_sync::AttachmentSync attachments(root.path(), QUuid::createUuid().toString(QUuid::WithoutBraces), transport);
+        const auto staging = root.filePath(QStringLiteral(".lotus/attachments"));
         QString error;
-        QVERIFY2(attachments.open(&error), qPrintable(error));
-        const auto statuses = attachments.statuses(&error);
-        QVERIFY2(error.isEmpty(), qPrintable(error));
-        QVERIFY(statuses.isEmpty());
+        const auto dir = openDirectory(staging, true, &error, nullptr, true);
+        QVERIFY2(dir, qPrintable(error));
+        QVERIFY2(ownedByCurrentUser(dir.get(), &error), qPrintable(error));
+        QVERIFY2(flush(dir.get(), &error), qPrintable(error));
         const DWORD attrs = GetFileAttributesW(QDir::toNativeSeparators(root.filePath(QStringLiteral(".lotus"))).toStdWString().c_str());
         QVERIFY(attrs != INVALID_FILE_ATTRIBUTES);
         QVERIFY((attrs & FILE_ATTRIBUTE_HIDDEN) != 0);

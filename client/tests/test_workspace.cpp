@@ -3,6 +3,7 @@
 #include "ui/peer_overlay.hpp"
 #include "ui/vault_preview.hpp"
 #include "index/markdown_parser.hpp"
+#include "sync/attachment_sync.hpp"
 #include "sync/sync_engine.hpp"
 #include <QApplication>
 #include <QClipboard>
@@ -1300,6 +1301,14 @@ private slots:
         bool hasA = false;
         for (int i = 0; i < names->count(); ++i) hasA |= names->tabText(i).startsWith("a");
         QVERIFY(hasA);
+
+        auto transport = std::make_shared<lotus_sync::HttpSyncTransport>(QUrl(QStringLiteral("http://127.0.0.1:8080")));
+        lotus_sync::AttachmentSync attachments(root.path(), QUuid::createUuid().toString(QUuid::WithoutBraces), transport);
+        QString attachmentError;
+        QVERIFY2(attachments.open(&attachmentError), qPrintable(attachmentError));
+        const auto statuses = attachments.statuses(&attachmentError);
+        QVERIFY2(attachmentError.isEmpty(), qPrintable(attachmentError));
+        QVERIFY(statuses.isEmpty());
     }
     void corruptLayoutAndBinaryOpenCannotAlterNotes() {
         QTemporaryDir root;
