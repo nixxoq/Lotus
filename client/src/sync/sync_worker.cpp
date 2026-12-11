@@ -550,6 +550,10 @@ private:
 
     void emitAttachmentStatuses() {
         m_status_requested = false;
+        if (!m_engine && !m_initialization_error.isEmpty()) {
+            emit attachmentStatuses({}, m_initialization_error);
+            return;
+        }
         QString error;
         const auto statuses = m_attachments ? m_attachments->statuses(&error) : QList<AttachmentStatus>{};
         emit attachmentStatuses(statuses, error);

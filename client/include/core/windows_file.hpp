@@ -323,8 +323,10 @@ inline Handle openAt(HANDLE parent, const QString &name, ACCESS_MASK access, Ope
     constexpr ULONG directoryFile = 0x1, nonDirectoryFile = 0x40, writeThrough = 0x2;
     const ULONG options = openReparsePoint | synchronousIoNonAlert |
         (directory ? directoryFile : nonDirectoryFile) | ((access & GENERIC_WRITE) ? writeThrough : 0);
+    const ULONG fileAttributes = (directory && name.compare(u".lotus", Qt::CaseInsensitive) == 0)
+        ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL;
     const auto result = create(&raw, access | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &status, nullptr,
-        FILE_ATTRIBUTE_NORMAL, sharing, static_cast<ULONG>(disposition), options, nullptr, 0);
+        fileAttributes, sharing, static_cast<ULONG>(disposition), options, nullptr, 0);
     if (result < 0) {
         const auto code = convertStatus(result);
         if (missing && absent(code)) *missing = true;
@@ -359,7 +361,7 @@ inline PinnedDirectory openDirectory(const QString &path, bool create, QString *
     const auto extended = std::wstring(L"\\\\?\\") + drive;
     constexpr auto sharing = FILE_SHARE_READ | FILE_SHARE_WRITE;
     const auto parts = full.mid(3).split(u'/', Qt::SkipEmptyParts);
-    const DWORD rootAccess = FILE_LIST_DIRECTORY | FILE_TRAVERSE |
+    const DWORD rootAccess = FILE_LIST_DIRECTORY | FILE_TRAVERSE | (parts.isEmpty() ? READ_CONTROL : 0) |
         (writable && parts.isEmpty() ? (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES) : 0);
     Handle root(CreateFileW(extended.c_str(), rootAccess,
         sharing, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -382,7 +384,7 @@ inline PinnedDirectory openDirectory(const QString &path, bool create, QString *
     result.ancestors.push_back(std::move(root));
     for (qsizetype i = 0; i < parts.size(); ++i) {
         const bool final = i + 1 == parts.size();
-        const ACCESS_MASK access = FILE_LIST_DIRECTORY | FILE_TRAVERSE |
+        const ACCESS_MASK access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | (final ? READ_CONTROL : 0) |
             (writable && final ? (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES) : 0);
         auto next = openAt(result.get(), parts.at(i), access,
             create ? OpenMode::openOrCreate : OpenMode::openExisting, sharing, true, error, missing);

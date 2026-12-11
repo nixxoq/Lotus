@@ -1271,13 +1271,28 @@ private slots:
         QVERIFY(write(root.filePath("a.md"), "A"));
         QVERIFY(write(root.filePath("b.md"), "B"));
         QVERIFY(write(root.filePath("c.md"), "C"));
+        QVERIFY(QDir().mkpath(root.filePath(".lotus/attachments")));
+        QVERIFY(QDir().mkpath(root.filePath(".lotus/recovery")));
+        QVERIFY(QDir().mkpath(root.filePath("notes")));
+        QVERIFY(write(root.filePath("notes/nested.md"), "Nested"));
         ui::MainWindow window(root.path());
         QVERIFY(window.openFile(root.filePath("a.md")));
         auto *tree = window.findChild<QTreeView *>("fileExplorer");
-        auto *model = qobject_cast<QFileSystemModel *>(tree->model());
-        QTRY_VERIFY(model->index(root.filePath("a.md")).isValid());
+        auto *proxy = qobject_cast<QSortFilterProxyModel *>(tree->model());
+        QVERIFY(proxy);
+        auto *model = qobject_cast<QFileSystemModel *>(proxy->sourceModel());
+        QVERIFY(model);
+        QTRY_VERIFY(proxy->mapFromSource(model->index(root.filePath("a.md"))).isValid());
+        QTRY_VERIFY(proxy->mapFromSource(model->index(root.filePath("notes"))).isValid());
+        QVERIFY(!proxy->mapFromSource(model->index(root.filePath(".lotus"))).isValid());
+        // Simulate Windows QFileSystemModel exposing dot-prefixed directories and verify the proxy still hides .lotus.
+        model->setFilter(model->filter() | QDir::Hidden);
+        QTRY_VERIFY(model->index(root.filePath(".lotus")).isValid());
+        QVERIFY(!proxy->mapFromSource(model->index(root.filePath(".lotus"))).isValid());
+        QVERIFY(proxy->mapFromSource(model->index(root.filePath("notes"))).isValid());
         for (const auto &path : {"a.md", "b.md", "c.md"}) {
-            const auto index = model->index(root.filePath(path));
+            const auto index = proxy->mapFromSource(model->index(root.filePath(path)));
+            QVERIFY(index.isValid());
             QVERIFY(QMetaObject::invokeMethod(&window, "onFileTreeClicked", Qt::DirectConnection, Q_ARG(QModelIndex, index)));
         }
         QCOMPARE(tabs(window), 2);

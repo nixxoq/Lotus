@@ -3,6 +3,8 @@
 #include <QMainWindow>
 #include <QTreeView>
 #include <QFileSystemModel>
+#include <QSortFilterProxyModel>
+#include <QDir>
 #include <QLabel>
 #include <QSplitter>
 #include <QSet>
@@ -47,6 +49,45 @@ class PeerOverlay;
 class VaultSearch;
 class NoteInspectorReferences;
 class CommandPalette;
+
+class VaultExplorerProxyModel final : public QSortFilterProxyModel {
+public:
+    using QSortFilterProxyModel::QSortFilterProxyModel;
+
+    void setVaultRoot(const QString &root) {
+        const auto normalized = root.isEmpty() ? QString{} : QDir::cleanPath(QDir::fromNativeSeparators(root));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        beginFilterChange();
+        m_vault_root = normalized;
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+        m_vault_root = normalized;
+        invalidateFilter();
+#endif
+    }
+
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override {
+        const auto *fs = qobject_cast<const QFileSystemModel *>(sourceModel());
+        if (!fs) return true;
+        const auto idx = fs->index(sourceRow, 0, sourceParent);
+        if (!idx.isValid()) return false;
+        if (m_vault_root.isEmpty()) return true;
+        const auto path = QDir::cleanPath(QDir::fromNativeSeparators(fs->filePath(idx)));
+        const Qt::CaseSensitivity cs =
+#ifdef Q_OS_WIN
+            Qt::CaseInsensitive;
+#else
+            Qt::CaseSensitive;
+#endif
+        const QString prefix = m_vault_root.endsWith(QLatin1Char('/')) ? m_vault_root : m_vault_root + QLatin1Char('/');
+        if (!path.startsWith(prefix, cs)) return true;
+        return !fs->fileName(idx).startsWith(QLatin1Char('.'));
+    }
+
+private:
+    QString m_vault_root;
+};
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -340,6 +381,7 @@ private:
 
     QTreeView *m_file_tree{nullptr};
     QFileSystemModel *m_fs_model{nullptr};
+    VaultExplorerProxyModel *m_fs_proxy{nullptr};
     QStackedWidget *m_right_stack{nullptr};
     GraphView *m_graph_view{nullptr};
     editor::MarkdownEditor *m_editor{nullptr};

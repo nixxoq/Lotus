@@ -455,10 +455,11 @@ struct AttachmentSync::Impl {
             if (!flushFile(destination.fd, error)) return false;
 #ifdef Q_OS_WIN
             Descriptor parent(directory(QFileInfo(absolute).absolutePath(), false, error, true));
+            if (!parent.valid() || !flushFile(parent.fd, error)) return false;
 #else
             Descriptor parent(directory(QFileInfo(absolute).absolutePath(), false, error));
-#endif
             if (!parent.valid() || !flushFile(parent.fd, error)) return nativeFail(error, "Cannot sync published directory");
+#endif
             r.status.state = "published"; r.status.offset = size; r.status.error.clear();
             return save(r, error);
         }
@@ -548,10 +549,11 @@ bool AttachmentSync::open(QString *error) {
     if (!storage.valid()) return false;
 #ifdef Q_OS_WIN
     if (!core::winfile::ownedByCurrentUser(storage.fd, error) || !flushFile(storage.fd, error))
+        return false;
 #else
     if (::fchmod(storage.fd,0700) != 0 || ::fsync(storage.fd) != 0)
-#endif
         return nativeFail(error,"Cannot make attachment staging private");
+#endif
     const auto url = m->transport->baseUrl();
     if (!url.isValid() || url.host().isEmpty() || (url.scheme() != "http" && url.scheme() != "https")
         || !url.userInfo().isEmpty()) return fail(error,"Invalid attachment sync endpoint");

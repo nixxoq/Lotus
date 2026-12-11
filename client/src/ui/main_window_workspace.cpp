@@ -222,25 +222,29 @@ void MainWindow::setupUi() {
     m_fs_model->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
     m_fs_model->setNameFilters({QStringLiteral("*.md"), QStringLiteral("*.markdown")});
     m_fs_model->setNameFilterDisables(false);
-    m_file_tree->setModel(m_fs_model);
+    m_fs_proxy = new VaultExplorerProxyModel(this);
+    m_fs_proxy->setSourceModel(m_fs_model);
+    m_file_tree->setModel(m_fs_proxy);
     for (int column = 1; column < 4; ++column) m_file_tree->hideColumn(column);
     m_file_tree->setHeaderHidden(true);
     m_file_tree->setAnimated(false);
     m_file_tree->setIndentation(16);
     connect(m_file_tree, &QTreeView::clicked, this, &MainWindow::onFileTreeClicked);
     connect(m_file_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
-        if (openFile(m_fs_model->filePath(index)) && m_active_view) { m_active_view->pinned = true; refreshWorkspace(); }
+        const auto source = index.model() == m_fs_proxy ? m_fs_proxy->mapToSource(index) : index;
+        if (openFile(m_fs_model->filePath(source)) && m_active_view) { m_active_view->pinned = true; refreshWorkspace(); }
     });
     m_file_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_file_tree, &QWidget::customContextMenuRequested, this, [this](const QPoint &position) {
         const auto index = m_file_tree->indexAt(position);
-        if (!index.isValid() || m_fs_model->isDir(index)) return;
+        const auto source = index.model() == m_fs_proxy ? m_fs_proxy->mapToSource(index) : index;
+        if (!source.isValid() || m_fs_model->isDir(source)) return;
         QMenu menu(this);
         auto *open = menu.addAction(QStringLiteral("Open in new tab"));
         auto *rename = menu.addAction(QStringLiteral("Rename note…"));
         auto *reveal = menu.addAction(QStringLiteral("Reveal in file manager"));
         const auto choice = menu.exec(m_file_tree->viewport()->mapToGlobal(position));
-        const auto path = m_fs_model->filePath(index);
+        const auto path = m_fs_model->filePath(source);
         if (choice == open || choice == rename) {
             if (openFile(path) && m_active_view) m_active_view->pinned = true;
             if (choice == rename) onActionRenameNote();

@@ -2,7 +2,9 @@
 #include "core/atomic_file.hpp"
 #include "core/vault.hpp"
 #include "core/windows_file.hpp"
+#include "sync/attachment_sync.hpp"
 #include "sync/credential_store.hpp"
+#include "sync/http_transport.hpp"
 #include "sync/uri_handler_windows.hpp"
 
 #include <QDir>
@@ -393,6 +395,21 @@ private slots:
         const auto current = core::AtomicFile::retainedInventory(root.path(), recovery);
         QVERIFY2(current.success, qPrintable(current.error_message));
         QCOMPARE(current.transaction_count, quint64(0));
+    }
+
+    void attachmentSyncOpensOnWindows() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        auto transport = std::make_shared<lotus_sync::HttpSyncTransport>(QUrl(QStringLiteral("http://127.0.0.1:8080")));
+        lotus_sync::AttachmentSync attachments(root.path(), QUuid::createUuid().toString(QUuid::WithoutBraces), transport);
+        QString error;
+        QVERIFY2(attachments.open(&error), qPrintable(error));
+        const auto statuses = attachments.statuses(&error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(statuses.isEmpty());
+        const DWORD attrs = GetFileAttributesW(QDir::toNativeSeparators(root.filePath(QStringLiteral(".lotus"))).toStdWString().c_str());
+        QVERIFY(attrs != INVALID_FILE_ATTRIBUTES);
+        QVERIFY((attrs & FILE_ATTRIBUTE_HIDDEN) != 0);
     }
 };
 

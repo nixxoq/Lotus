@@ -381,6 +381,7 @@ void MainWindow::resetVault() {
     m_vault.close();
     m_local_vault_id.clear();
     m_plugin_manager.setVaultRoot({});
+    m_fs_proxy->setVaultRoot({});
     m_file_tree->setRootIndex({});
     m_file_tree->hide();
     if (auto *action = findChild<QAction *>("closeRemovedVaultAction")) action->setVisible(false);
@@ -421,8 +422,9 @@ bool MainWindow::openVault(const QString &vault_path) {
         return false;
     }
 
+    m_fs_proxy->setVaultRoot(m_vault.rootPath());
     m_fs_model->setRootPath(m_vault.rootPath());
-    m_file_tree->setRootIndex(m_fs_model->index(m_vault.rootPath()));
+    m_file_tree->setRootIndex(m_fs_proxy->mapFromSource(m_fs_model->index(m_vault.rootPath())));
     m_file_tree->show();
     setWindowTitle(QStringLiteral("Vault: %1 — Lotus").arg(m_vault.name()));
 
@@ -1615,8 +1617,9 @@ void MainWindow::onActionImportObsidian() {
 }
 
 void MainWindow::onFileTreeClicked(const QModelIndex &index) {
-    const auto path = m_fs_model->filePath(index);
-    if (m_fs_model->isDir(index)) return;
+    const auto source = index.model() == m_fs_proxy ? m_fs_proxy->mapToSource(index) : index;
+    const auto path = m_fs_model->filePath(source);
+    if (m_fs_model->isDir(source)) return;
     const auto prior = m_views;
     WorkspaceView *preview = nullptr;
     for (auto *view : prior) if (groupForView(view) == m_active_group && !view->pinned
