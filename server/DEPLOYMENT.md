@@ -86,6 +86,8 @@ Every restore gets a new synchronization generation, including repeated restore 
 
 Accounts, passwords and membership return to the backup's state. A client without access to that restored state retains its local data and stops uploading. A client with an expired token signs in again. If a signing identity or vault is absent from the backup, the client cannot invent access. Old clients receive `CLIENT_UPGRADE_REQUIRED` after restore. Deploy updated clients and the new server protocol before using recovery on a shared installation.
 
+Text changes merge automatically. Ambiguous old rename/delete metadata is preserved for review instead of overwriting a different rename in the new generation; old version numbers cannot establish ordering after a restore. If an Editor becomes a Viewer in the restored membership, Lotus keeps divergent local edits in private recovery storage and displays the server's read-only content. Separate Viewer copies remain local.
+
 Restore into another project uses the same archive but an independent data volume. Keep the original instance stopped when deliberately moving the service to its old public address. Environment overrides, including the public URL and proxy settings, remain operator-controlled and take precedence over archived defaults. Caddy certificate volumes are separate from the Lotus archive; preserve those volumes or let Caddy issue certificates again.
 
 ## Verification
