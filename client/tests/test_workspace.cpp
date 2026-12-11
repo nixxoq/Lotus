@@ -1273,7 +1273,7 @@ private slots:
         QVERIFY(write(root.filePath("b.md"), "B"));
         QVERIFY(write(root.filePath("c.md"), "C"));
         QVERIFY(QDir().mkpath(root.filePath(".lotus/attachments")));
-        QVERIFY(QDir().mkpath(root.filePath(".lotus/recovery")));
+        QVERIFY(QDir().mkpath(root.filePath(".hidden_dir")));
         QVERIFY(QDir().mkpath(root.filePath("notes")));
         QVERIFY(write(root.filePath("notes/nested.md"), "Nested"));
         ui::MainWindow window(root.path());
@@ -1286,10 +1286,13 @@ private slots:
         QTRY_VERIFY(proxy->mapFromSource(model->index(root.filePath("a.md"))).isValid());
         QTRY_VERIFY(proxy->mapFromSource(model->index(root.filePath("notes"))).isValid());
         QVERIFY(!proxy->mapFromSource(model->index(root.filePath(".lotus"))).isValid());
-        // Simulate Windows QFileSystemModel exposing dot-prefixed directories and verify the proxy still hides .lotus.
+        QVERIFY(!proxy->mapFromSource(model->index(root.filePath(".hidden_dir"))).isValid());
+        // Simulate Windows QFileSystemModel exposing dot-prefixed directories and verify the proxy still hides them.
         model->setFilter(model->filter() | QDir::Hidden);
         QTRY_VERIFY(model->index(root.filePath(".lotus")).isValid());
+        QTRY_VERIFY(model->index(root.filePath(".hidden_dir")).isValid());
         QVERIFY(!proxy->mapFromSource(model->index(root.filePath(".lotus"))).isValid());
+        QVERIFY(!proxy->mapFromSource(model->index(root.filePath(".hidden_dir"))).isValid());
         QVERIFY(proxy->mapFromSource(model->index(root.filePath("notes"))).isValid());
         for (const auto &path : {"a.md", "b.md", "c.md"}) {
             const auto index = proxy->mapFromSource(model->index(root.filePath(path)));
