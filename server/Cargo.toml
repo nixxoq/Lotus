@@ -19,6 +19,7 @@ ring = "0.17"
 rusqlite = { version = "0.40", features = ["bundled", "backup", "blob"] }
 uuid = { version = "1.26", features = ["v4", "v7", "serde"] }
 hex = "0.4"
+libc = "0.2"
 base64 = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

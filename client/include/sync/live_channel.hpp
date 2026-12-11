@@ -12,6 +12,7 @@ class LiveChannel final : public QObject {
 
 public:
     LiveChannel(const QUrl &base, const QString &vault, const QString &token);
+    void setServerGeneration(const QString &generation, bool ready);
     void setDocuments(const QSet<QString> &ids);
     bool isReady() const;
     void sendPresence(const QString &document, const QByteArray &anchor, const QByteArray &head);
@@ -39,12 +40,15 @@ private:
     QTimer m_deadline;
     QUrl m_url;
     QString m_token;
+    QString m_generation;
     QSet<QString> m_requested;
     QSet<QString> m_subscribed;
     QSet<QString> m_inFlight;
     bool m_waiting{false};
     bool m_ready{false};
     bool m_revoked{false};
+    bool m_generation_ready{false};
+    bool m_valid_endpoint{false};
     int m_backoff{500};
 };
 

@@ -284,6 +284,7 @@ private:
     lotus_sync::ChangeQueue m_change_queue{};
     QMap<QString, std::shared_ptr<lotus_sync::SynchronizedDocument>> m_open_docs;
     QSet<QString> m_failed_checkpoint_projections;
+    QSet<QString> m_pending_viewer_rebases;
     QSet<QString> m_failed_index_removals;
     plugin::PluginManager m_plugin_manager;
     std::shared_ptr<DocumentSession> m_active_session;

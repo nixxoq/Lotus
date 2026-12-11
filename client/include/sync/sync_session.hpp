@@ -39,12 +39,18 @@ public:
                    const std::function<bool(const QString &)> &is_protected = {},
                    const QSet<QString> &locally_edited_ids = {}, int *listing_status = nullptr);
 
+    [[nodiscard]] bool isReadOnly() const { return m_read_only; }
+    [[nodiscard]] QString restoredRole() const { return m_restored_role; }
+    bool preserveViewerReplica(const QString &generation, const LocalDocument &record,
+                               const QString &markdown, QString *path, QString *error) const;
+
 private:
     ChangeQueue &m_queue;
     std::shared_ptr<HttpSyncTransport> m_transport;
     core::Vault m_vault;
     QString m_vault_id;
     bool m_read_only{};
+    QString m_restored_role;
 };
 
 } // namespace lotus_sync

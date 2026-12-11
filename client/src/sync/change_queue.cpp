@@ -180,6 +180,10 @@ bool ChangeQueue::createSchema() {
                             "endpoint TEXT NOT NULL, vault_id TEXT NOT NULL)"),
              QStringLiteral("CREATE TABLE IF NOT EXISTS sync_initial_snapshots ("
                             "document_id TEXT PRIMARY KEY)"),
+             QStringLiteral("CREATE TABLE IF NOT EXISTS sync_server_generation ("
+                            "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), generation TEXT NOT NULL)"),
+             QStringLiteral("CREATE TABLE IF NOT EXISTS sync_replica_recovery ("
+                            "document_id TEXT PRIMARY KEY)"),
              QStringLiteral("CREATE TABLE IF NOT EXISTS sync_metadata_moves ("
                             "local_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, destination_path TEXT NOT NULL)"),
              QStringLiteral("CREATE TABLE IF NOT EXISTS sync_rename_link_updates ("
@@ -294,7 +298,7 @@ bool ChangeQueue::enqueueChangeLocked(const QString &vault_id,
                                      const QString &document_id,
                                      const QByteArray &delta_blob,
                                      quint64 client_id,
-                                     QString *out_change_id, bool is_initial) {
+                                     QString *out_change_id, bool is_initial, const QString &key_prefix) {
     if (delta_blob.isEmpty()) {
         m_last_error = QStringLiteral("Cannot enqueue an empty delta");
         return false;
@@ -318,7 +322,7 @@ bool ChangeQueue::enqueueChangeLocked(const QString &vault_id,
         return false;
     }
 
-    QString cid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto cid = key_prefix + QUuid::createUuid().toString(QUuid::WithoutBraces);
     qint64 now = QDateTime::currentMSecsSinceEpoch();
 
     QSqlQuery q(m_db);
@@ -406,12 +410,181 @@ bool ChangeQueue::bindRemoteVault(const QString &endpoint, const QString &vault_
             return false;
         }
         if (bound && !mismatch) return true;
+        if (mismatch) {
+            query.prepare(QStringLiteral("DELETE FROM sync_server_generation"));
+            if (!executeQuery(query)) return false;
+            query.prepare(QStringLiteral("DELETE FROM sync_replica_recovery"));
+            if (!executeQuery(query)) return false;
+        }
         query.prepare(QStringLiteral("INSERT INTO sync_remote_binding (singleton, endpoint, vault_id) VALUES (1, ?, ?) "
                                      "ON CONFLICT(singleton) DO UPDATE SET endpoint = excluded.endpoint, vault_id = excluded.vault_id"));
         query.addBindValue(endpoint);
         query.addBindValue(vault_id);
         return executeQuery(query);
     }, out_error);
+}
+
+QString ChangeQueue::serverGeneration() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT generation FROM sync_server_generation WHERE singleton=1"));
+    if (!executeQuery(query)) return {};
+    if (query.next()) return query.value(0).toString();
+    if (query.lastError().isValid()) m_last_error = query.lastError().text();
+    return {};
+}
+
+bool ChangeQueue::stageServerGeneration(const QString &generation, const QString &vault_id,
+        bool recovering, bool writable, const QMap<QString, RecoveredDocumentMetadata> &remote,
+        QString *out_error) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return transactionLocked([&] {
+        QSqlQuery query(m_db);
+        query.prepare(QStringLiteral("SELECT generation FROM sync_server_generation WHERE singleton=1"));
+        if (!executeQuery(query)) return false;
+        if (query.next() && query.value(0).toString() == generation) return true;
+        if (query.lastError().isValid()) {
+            m_last_error = query.lastError().text();
+            return false;
+        }
+        query.finish();
+
+        if (recovering) {
+            for (const auto &sql : {
+                    "DELETE FROM sync_document_cursors",
+                    "DELETE FROM sync_replica_recovery",
+                    "UPDATE sync_change_queue SET status='pending', retry_count=0, next_retry_at=0, last_error=NULL "
+                    "WHERE status IN ('pending','in_flight','failed')"}) {
+                query.prepare(QString::fromLatin1(sql));
+                if (!executeQuery(query)) return false;
+            }
+            if (writable) {
+                // Versions with local bodies can be re-sent with the same immutable ID.
+                query.prepare(QStringLiteral(
+                    "UPDATE sync_note_revisions SET state='pending', server_sequence=0 "
+                    "WHERE state='published' AND document_id IN "
+                    "(SELECT local_id FROM sync_local_documents WHERE server_vault_id=?)"));
+                query.addBindValue(vault_id);
+                if (!executeQuery(query)) return false;
+            }
+            query.prepare(QStringLiteral(
+                "SELECT local_id, server_id, deleted FROM sync_local_documents "
+                "WHERE server_vault_id=? AND coalesce(server_id,'')<>''"));
+            query.addBindValue(vault_id);
+            if (!executeQuery(query)) return false;
+            struct Binding {
+                QString local;
+                QString server;
+                bool deleted;
+            };
+            QList<Binding> bindings;
+            while (query.next()) {
+                bindings.append({query.value(0).toString(), query.value(1).toString(), query.value(2).toBool()});
+            }
+            if (query.lastError().isValid()) {
+                m_last_error = query.lastError().text();
+                return false;
+            }
+            query.finish();
+            for (const auto &binding : bindings) {
+                const auto restored = remote.constFind(binding.server);
+                if (restored == remote.cend()) {
+                    if (!writable || binding.deleted) continue;
+                    // A document created after the backup can be enrolled under its original ID.
+                    query.prepare(QStringLiteral(
+                        "UPDATE sync_local_documents SET registration_id=server_id, server_id=NULL, "
+                        "remote_path='', remote_deleted=0, server_version=0 WHERE local_id=?"));
+                    query.addBindValue(binding.local);
+                    if (!executeQuery(query)) return false;
+                    query.prepare(QStringLiteral("DELETE FROM sync_initial_snapshots WHERE document_id=?"));
+                    query.addBindValue(binding.local);
+                    if (!executeQuery(query)) return false;
+                    continue;
+                }
+                if (!restored->deleted) {
+                    // Metadata versions can be reused after a restore. A rename or deletion
+                    // from the old generation must never overwrite a new-generation decision.
+                    query.prepare(QStringLiteral(
+                        "UPDATE sync_local_documents SET remote_path=relative_path, deleted=0, "
+                        "remote_deleted=0 WHERE local_id=?"));
+                    query.addBindValue(binding.local);
+                    if (!executeQuery(query)) return false;
+                }
+                if (restored->deleted) continue;
+                query.prepare(QStringLiteral("INSERT INTO sync_replica_recovery(document_id) VALUES (?)"));
+                query.addBindValue(binding.local);
+                if (!executeQuery(query)) return false;
+            }
+        }
+        query.prepare(QStringLiteral(
+            "INSERT INTO sync_server_generation(singleton,generation) VALUES (1,?) "
+            "ON CONFLICT(singleton) DO UPDATE SET generation=excluded.generation"));
+        query.addBindValue(generation);
+        return executeQuery(query);
+    }, out_error);
+}
+
+QStringList ChangeQueue::pendingReplicaRecovery() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT document_id FROM sync_replica_recovery ORDER BY document_id"));
+    QStringList result;
+    if (!executeQuery(query)) return result;
+    while (query.next()) result.append(query.value(0).toString());
+    if (query.lastError().isValid()) {
+        m_last_error = query.lastError().text();
+        result.clear();
+    }
+    return result;
+}
+
+bool ChangeQueue::commitReplicaRecovery(const QString &generation, const QString &document_id, qint64 cursor,
+        const QByteArray &previous_snapshot, const QByteArray &snapshot, const QByteArray &difference,
+        quint64 client_id, QString *out_error, bool read_only) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return transactionLocked([&] {
+        QSqlQuery query(m_db);
+        query.prepare(QStringLiteral(
+            "SELECT d.server_vault_id FROM sync_replica_recovery r "
+            "JOIN sync_local_documents d ON d.local_id=r.document_id "
+            "JOIN sync_server_generation g ON g.singleton=1 "
+            "JOIN sync_document_snapshots s ON s.document_id=r.document_id "
+            "WHERE g.generation=? AND r.document_id=? AND d.deleted=0 AND coalesce(d.server_id,'')<>'' "
+            "AND s.snapshot=?"));
+        query.addBindValue(generation);
+        query.addBindValue(document_id);
+        query.addBindValue(previous_snapshot);
+        if (!executeQuery(query)) return false;
+        if (!query.next()) {
+            m_last_error = QStringLiteral("Recovery generation or local replica changed before checkpoint");
+            return false;
+        }
+        const auto vault_id = query.value(0).toString();
+        query.finish();
+        if (!setDocumentSnapshotLocked(document_id, snapshot) || !setDocumentCursorLocked(document_id, cursor))
+            return false;
+        if (read_only) {
+            // These operations depend on the separately preserved local replica.
+            query.prepare(QStringLiteral("UPDATE sync_change_queue SET status='retained', is_initial=0 "
+                                         "WHERE document_id=? AND status IN ('pending','in_flight','failed')"));
+            query.addBindValue(document_id);
+            if (!executeQuery(query)) return false;
+        }
+        if (!difference.isEmpty()
+            && !enqueueChangeLocked(vault_id, document_id, difference, client_id, nullptr, true,
+                                    QStringLiteral("recovery:%1:").arg(generation))) return false;
+        query.prepare(QStringLiteral("DELETE FROM sync_replica_recovery WHERE document_id=?"));
+        query.addBindValue(document_id);
+        return executeQuery(query) && query.numRowsAffected() == 1;
+    }, out_error);
+}
+
+bool ChangeQueue::finishReplicaRecovery(const QString &document_id) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("DELETE FROM sync_replica_recovery WHERE document_id=?"));
+    query.addBindValue(document_id);
+    return executeQuery(query);
 }
 
 bool ChangeQueue::ensureInitialSnapshot(const QString &vault_id, const QString &local_id,
@@ -1263,7 +1436,8 @@ bool ChangeQueue::completeRenameLinkProjection(const QString &move_id, const QSt
 bool ChangeQueue::hasPendingChanges(const QString &local_id) {
     std::lock_guard<std::mutex> lock(m_mutex);
     QSqlQuery query(m_db);
-    query.prepare(QStringLiteral("SELECT 1 FROM sync_change_queue WHERE document_id = ? LIMIT 1"));
+    query.prepare(QStringLiteral("SELECT 1 FROM sync_change_queue WHERE document_id=? "
+                                 "AND status IN ('pending','in_flight','failed') LIMIT 1"));
     query.addBindValue(local_id);
     return executeQuery(query) && query.next();
 }
@@ -1308,6 +1482,8 @@ void ChangeQueue::clear() {
     q.exec(QStringLiteral("DELETE FROM sync_document_files;"));
     q.exec(QStringLiteral("DELETE FROM sync_initial_snapshots;"));
     q.exec(QStringLiteral("DELETE FROM sync_remote_binding;"));
+    q.exec(QStringLiteral("DELETE FROM sync_server_generation;"));
+    q.exec(QStringLiteral("DELETE FROM sync_replica_recovery;"));
     q.exec(QStringLiteral("DELETE FROM sync_metadata_moves;"));
     q.exec(QStringLiteral("DELETE FROM sync_rename_link_updates;"));
 }

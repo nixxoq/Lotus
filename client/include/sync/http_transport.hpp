@@ -34,6 +34,15 @@ public:
     // Cancels requests already running; subsequent requests start normally.
     void cancelPendingRequests();
 
+    struct ServerState {
+        QString generation;
+        bool restored{};
+        QString error;
+    };
+    [[nodiscard]] virtual ServerState serverState() const;
+    void pinServerGeneration(const QString &generation);
+    [[nodiscard]] QString pinnedServerGeneration() const;
+
     PushResult pushDelta(const QString &auth_token,
                          const QString &document_id,
                          quint64 client_id,
@@ -76,6 +85,7 @@ public:
     struct VaultList {
         QList<VaultAccess> vaults;
         QString error;
+        int http_status{};
     };
     struct SharingReply {
         QJsonDocument data;
@@ -174,6 +184,7 @@ private:
     QUrl m_base_url;
     int m_timeout_ms{5000};
     mutable std::mutex m_mutex;
+    mutable std::optional<QString> m_server_generation;
     std::atomic<quint64> m_cancellation_generation{0};
 };
 

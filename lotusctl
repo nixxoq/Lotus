@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Optional operator interface for the repository's Docker Compose deployment."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--https", action="store_true", help="use bundled Caddy (requires LOTUS_DOMAIN)")
+    parser.add_argument("--project-name", default="lotus", help="independent Compose deployment name")
+    parser.add_argument("--env-file", type=Path, help="Compose environment file")
+    commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init", help="build and initialize data/key once")
+    init.add_argument("--domain", help="public DNS name for bundled Caddy")
+    init.add_argument("--port", type=int, default=8080)
+    for name in ("up", "status", "stop"):
+        commands.add_parser(name)
+    logs = commands.add_parser("logs")
+    logs.add_argument("--follow", action="store_true")
+    backup = commands.add_parser("backup", help="online backup to a new private file")
+    backup.add_argument("file", type=Path)
+    restore = commands.add_parser("restore", help="validate backup, stop, restore, resume")
+    restore.add_argument("file", type=Path)
+    restore.add_argument("--yes", action="store_true", help="confirm replacement of existing data")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent
+    env_file = (args.env_file or root / ".env").absolute()
+    compose = ["docker", "compose", "--project-directory", str(root), "--project-name", args.project_name]
+    if env_file.exists():
+        compose += ["--env-file", str(env_file)]
+    compose += ["-f", str(root / "compose.yaml")]
+    if args.https:
+        compose += ["-f", str(root / "compose.https.yaml")]
+
+    def run(*words, **kwargs):
+        return subprocess.run(compose + list(words), check=True, **kwargs)
+
+    def running():
+        return "server" in run("ps", "--status", "running", "--services", capture_output=True, text=True).stdout.splitlines()
+
+    helper = ("run", "--rm", "--no-deps", "-T", "server")
+    if args.command == "init":
+        if not 1 <= args.port <= 65535:
+            parser.error("port must be between 1 and 65535")
+        if args.domain and (not args.https or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-" for c in args.domain)):
+            parser.error("use --https and a DNS hostname with --domain")
+        if not env_file.exists():
+            descriptor = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w") as output:
+                output.write(f"LOTUS_PORT={args.port}\n")
+                if args.domain:
+                    output.write(f"LOTUS_DOMAIN={args.domain}\n")
+                output.flush()
+                os.fsync(output.fileno())
+            compose[6:6] = ["--env-file", str(env_file)]
+        run("build", "server")
+        if not running():
+            run(*helper, "init")
+        print("Lotus initialized. Existing data and signing key are preserved.")
+    elif args.command == "up":
+        run("up", "--build", "--detach", "--wait", "--wait-timeout", "120")
+        import json
+        configuration = json.loads(run("config", "--format", "json", capture_output=True, text=True).stdout)
+        print("Client server URL:", configuration["services"]["server"]["environment"]["LOTUS_PUBLIC_URL"])
+    elif args.command == "status":
+        run("ps")
+    elif args.command == "logs":
+        run("logs", "--tail", "100", *(["--follow"] if args.follow else []))
+    elif args.command == "stop":
+        run("stop")
+    elif args.command == "backup":
+        target = args.file.absolute()
+        if target.exists():
+            parser.error("backup destination already exists")
+        descriptor, temporary = tempfile.mkstemp(prefix=".lotus-backup-", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                run(*helper, "backup", stdout=output)
+                output.flush()
+                os.fsync(output.fileno())
+            os.link(temporary, target)
+            directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            print("Backup saved:", target)
+        finally:
+            os.unlink(temporary)
+    elif args.command == "restore":
+        with args.file.open("rb") as source:
+            run(*helper, "verify", stdin=source)
+        if not args.yes:
+            if not sys.stdin.isatty() or input("Replace the server state with this backup? Type RESTORE: ") != "RESTORE":
+                parser.error("restore cancelled; --yes explicitly confirms replacement")
+        resume = running()
+        run("stop")
+        try:
+            with args.file.open("rb") as source:
+                run(*helper, "restore", "--confirm", stdin=source)
+        finally:
+            if resume:
+                run("up", "--detach", "--wait", "--wait-timeout", "120")
+        print("Restored. Updated clients automatically merge their newer edits after access checks.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"lotusctl: {error}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

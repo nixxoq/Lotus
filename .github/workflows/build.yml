@@ -9,6 +9,17 @@ concurrency:
   group: native-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  server-deployment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build the local server image
+        run: docker compose build --build-arg LOTUS_REVISION=${GITHUB_SHA}
+      - name: Compose backup and restore
+        run: python3 tools/test_server_deployment.py
+      - name: HTTPS and WebSocket proxy
+        run: python3 tools/test_server_proxy.py
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

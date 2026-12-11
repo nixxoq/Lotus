@@ -1,0 +1,36 @@
+services:
+  server:
+    environment:
+      LOTUS_PUBLIC_URL: https://${LOTUS_DOMAIN:?Set LOTUS_DOMAIN to your public DNS name}
+      LOTUS_TRUSTED_PROXIES: ${LOTUS_CADDY_IP:-172.30.19.2}
+    networks:
+      ingress:
+        ipv4_address: ${LOTUS_SERVER_IP:-172.30.19.3}
+  caddy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    environment:
+      LOTUS_DOMAIN: ${LOTUS_DOMAIN:?Set LOTUS_DOMAIN to your public DNS name}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./server/deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 15s
+    networks:
+      ingress:
+        ipv4_address: ${LOTUS_CADDY_IP:-172.30.19.2}
+networks:
+  ingress:
+    ipam:
+      config:
+        - subnet: ${LOTUS_PROXY_SUBNET:-172.30.19.0/24}
+volumes:
+  caddy-data:
+  caddy-config:

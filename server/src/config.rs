@@ -58,48 +58,45 @@ impl ServerConfig {
             )));
         }
 
-        let jwt_secret_raw = std::env::var("LOTUS_JWT_SECRET").map_err(|_| {
+        let managed = crate::operator::root();
+        if managed.is_some()
+            && ["LOTUS_JWT_SECRET", "LOTUS_DATABASE_PATH"]
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+        {
+            return Err(ServerError::Config("Managed instances own the database and signing key; remove LOTUS_JWT_SECRET and LOTUS_DATABASE_PATH".into()));
+        }
+        let saved: serde_json::Value = match &managed {
+            Some(root) => serde_json::from_slice(
+                &fs::read(root.join("instance/config.json"))
+                    .map_err(|e| ServerError::Config(e.to_string()))?,
+            )
+            .map_err(|e| ServerError::Config(e.to_string()))?,
+            None => serde_json::json!({}),
+        };
+        let jwt_secret_raw = if let Some(root) = &managed {
+            fs::read_to_string(root.join("instance/jwt.key"))
+                .map_err(|e| ServerError::Config(e.to_string()))
+        } else {
+            std::env::var("LOTUS_JWT_SECRET").map_err(|_| {
             ServerError::Config(
                 "Missing required environment variable LOTUS_JWT_SECRET. Production deployment requires an explicit, cryptographically secure secret (e.g. generated via 'openssl rand -hex 32'). No insecure default is provided."
                     .to_string(),
             )
-        })?;
+        })
+        }?;
 
         let jwt_secret = jwt_secret_raw.into_bytes();
-        if jwt_secret.len() < 32 {
-            return Err(ServerError::Config(format!(
-                "LOTUS_JWT_SECRET must be at least 32 bytes for HMAC-SHA256, got {}. Note: length validation enforces a structural minimum and does not prove entropy; use a CSPRNG-generated secret.",
-                jwt_secret.len()
-            )));
-        }
-
-        // Reject trivial byte repetitions and obvious placeholder phrases
-        if let Some(&first) = jwt_secret.first()
-            && jwt_secret.iter().all(|&b| b == first)
-        {
-            return Err(ServerError::Config(
-                "LOTUS_JWT_SECRET contains identical repeated bytes. Length validation does not prove entropy; generate a cryptographically random secret with high entropy."
-                    .to_string(),
-            ));
-        }
-
-        let lower = String::from_utf8_lossy(&jwt_secret).to_lowercase();
-        if lower.contains("changeme")
-            || lower.contains("replace_this")
-            || lower.contains("placeholder")
-            || lower.contains("example_secret")
-        {
-            return Err(ServerError::Config(
-                "LOTUS_JWT_SECRET contains an insecure placeholder phrase. Generate a fresh random secret with CSPRNG."
-                    .to_string(),
-            ));
-        }
+        validate_signing_key(&jwt_secret)?;
 
         let bind_address =
             std::env::var("LOTUS_BIND_ADDRESS").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
         let public_url = match std::env::var("LOTUS_PUBLIC_URL") {
             Ok(value) => Some(validate_public_origin(&value)?),
-            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotPresent) => saved["public_url"]
+                .as_str()
+                .map(validate_public_origin)
+                .transpose()?,
             Err(_) => return Err(invalid_public_url()),
         };
         let database_path = match std::env::var("LOTUS_DATABASE_PATH") {
@@ -109,7 +106,14 @@ impl ServerConfig {
                     "LOTUS_DATABASE_PATH must not be empty".into(),
                 ));
             }
-            Err(std::env::VarError::NotPresent) => default_database_path()?,
+            Err(std::env::VarError::NotPresent) => match &managed {
+                Some(root) => root
+                    .join("instance/server.sqlite")
+                    .to_str()
+                    .ok_or_else(|| ServerError::Config("Non-UTF8 data path".into()))?
+                    .to_owned(),
+                None => default_database_path()?,
+            },
             Err(error) => {
                 return Err(ServerError::Config(format!(
                     "Invalid LOTUS_DATABASE_PATH: {error}"
@@ -124,7 +128,10 @@ impl ServerConfig {
             Ok(val) => val.parse::<u32>().map_err(|e| {
                 ServerError::Config(format!("Invalid integer for LOTUS_PBKDF2_ITERATIONS: {e}"))
             })?,
-            Err(_) => 100_000,
+            Err(_) => saved["pbkdf2_iterations"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(100_000),
         };
 
         if pbkdf2_iterations < 1_000 {
@@ -139,7 +146,7 @@ impl ServerConfig {
                     "Invalid integer for LOTUS_TOKEN_DURATION_SECS: {e}"
                 ))
             })?,
-            Err(_) => 86_400,
+            Err(_) => saved["token_duration_secs"].as_u64().unwrap_or(86_400),
         };
 
         let trusted_proxies = match std::env::var("LOTUS_TRUSTED_PROXIES") {
@@ -158,7 +165,7 @@ impl ServerConfig {
                 }
                 ips
             }
-            Err(_) => Vec::new(),
+            Err(_) => serde_json::from_value(saved["trusted_proxies"].clone()).unwrap_or_default(),
         };
 
         Ok(Self {
@@ -178,7 +185,9 @@ impl ServerConfig {
                         "LOTUS_SYNC_PRUNE must be 0 or 1".into(),
                     ));
                 }
-                Err(std::env::VarError::NotPresent) => false,
+                Err(std::env::VarError::NotPresent) => {
+                    saved["sync_prune"].as_bool().unwrap_or(false)
+                }
                 Err(error) => return Err(ServerError::Config(error.to_string())),
             },
         })
@@ -230,7 +239,7 @@ fn invalid_public_url() -> ServerError {
     )
 }
 
-fn validate_public_origin(value: &str) -> Result<String, ServerError> {
+pub(crate) fn validate_public_origin(value: &str) -> Result<String, ServerError> {
     if value.contains(['#', '?', '@', '\\']) {
         return Err(invalid_public_url());
     }
@@ -268,6 +277,38 @@ fn validate_public_origin(value: &str) -> Result<String, ServerError> {
         return Err(invalid_public_url());
     }
     Ok(format!("{scheme}://{}", auth.as_str().to_ascii_lowercase()))
+}
+
+pub(crate) fn validate_signing_key(jwt_secret: &[u8]) -> Result<(), ServerError> {
+    if jwt_secret.len() < 32 {
+        return Err(ServerError::Config(format!(
+            "LOTUS_JWT_SECRET must be at least 32 bytes for HMAC-SHA256, got {}. Note: length validation enforces a structural minimum and does not prove entropy; use a CSPRNG-generated secret.",
+            jwt_secret.len()
+        )));
+    }
+
+    // Reject trivial byte repetitions and obvious placeholder phrases
+    if let Some(&first) = jwt_secret.first()
+        && jwt_secret.iter().all(|&b| b == first)
+    {
+        return Err(ServerError::Config(
+            "LOTUS_JWT_SECRET contains identical repeated bytes. Length validation does not prove entropy; generate a cryptographically random secret with high entropy."
+                .to_string(),
+        ));
+    }
+
+    let lower = String::from_utf8_lossy(jwt_secret).to_lowercase();
+    if lower.contains("changeme")
+        || lower.contains("replace_this")
+        || lower.contains("placeholder")
+        || lower.contains("example_secret")
+    {
+        return Err(ServerError::Config(
+            "LOTUS_JWT_SECRET contains an insecure placeholder phrase. Generate a fresh random secret with CSPRNG."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

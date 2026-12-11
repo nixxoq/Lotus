@@ -75,6 +75,79 @@ class TestCheckpointRecovery : public QObject {
 private slots:
     void cleanup() { failPublishedWrite = false; publicationObserved = false; }
 
+    void restoredReplicaAndMissingEditsCommitTogether() {
+        using namespace lotus_sync;
+        QTemporaryDir directory;
+        const auto path = directory.filePath("recovery.sqlite");
+        const QString vault = QStringLiteral("11d685e9-aa89-4a4c-9ca2-beeb2b9d0f6e");
+        const QString note = QStringLiteral("9f9862ec-8263-4398-8b01-babbdf139f61");
+        const QString previous = QStringLiteral("3c7e0170-f996-45c6-abc7-1f89f00af5e2");
+        const QString restored = QStringLiteral("3bd14514-5859-4ac4-89f0-f48ac163316d");
+        auto serverDoc = SynchronizedDocument::create(391);
+        (void)serverDoc.replaceText("keep-x");
+        const auto backup = serverDoc.encodeUpdate();
+        auto editor = SynchronizedDocument::create(392);
+        editor.applyUpdate(backup);
+        (void)editor.editText(5, 1, "Ω");
+        auto restoredPeer = SynchronizedDocument::create(393);
+        restoredPeer.applyUpdate(backup);
+        const auto concurrent = restoredPeer.editText(0, 0, "peer-");
+        test::LoopbackSyncServer server;
+        server.addRemoteDelta(note, 391, 1, bytes(backup), 1);
+        server.addRemoteDelta(note, 393, 2, bytes(concurrent), 2);
+
+        ChangeQueue queue;
+        QVERIFY(queue.open(path));
+        QVERIFY(queue.ensureLocalDocument("restore.md", note, vault));
+        QVERIFY(queue.confirmRemoteDocument(note, note, vault, 1));
+        const auto localBefore = bytes(editor.encodeUpdate());
+        QVERIFY(queue.commitRemoteCheckpoint(note, localBefore, 39));
+        QString error;
+        QVERIFY(queue.stageServerGeneration(previous, vault, false, true, {}, &error));
+        QVERIFY(queue.stageServerGeneration(restored, vault, true, true,
+            {{note, {false}}}, &error));
+        QCOMPARE(queue.pendingReplicaRecovery(), QStringList{note});
+        QCOMPARE(queue.getDocumentCursor(note), qint64(0));
+
+        const auto name = QStringLiteral("restored_replica_failure_injection");
+        {
+            auto database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+            database.setDatabaseName(path);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec(QStringLiteral(
+                "CREATE TRIGGER fail_outbox BEFORE INSERT ON sync_change_queue "
+                "BEGIN SELECT RAISE(ABORT, 'recovery outbox failed'); END")));
+            auto transport = std::make_shared<HttpSyncTransport>(server.url());
+            SyncEngine engine(queue, transport);
+            int pulled = 0;
+            QVERIFY(!engine.recoverReplica(restored, note, note, editor, &pulled, &error));
+            QVERIFY(error.contains(QStringLiteral("recovery outbox failed")));
+            QCOMPARE(pulled, 0);
+            QCOMPARE(editor.getText(), std::string("keep-Ω"));
+            QCOMPARE(queue.getDocumentSnapshot(note), localBefore);
+            QCOMPARE(queue.getDocumentCursor(note), qint64(0));
+            QCOMPARE(queue.pendingReplicaRecovery(), QStringList{note});
+            QCOMPARE(queue.pendingCount(), 0);
+            QVERIFY(query.exec(QStringLiteral("DROP TRIGGER fail_outbox")));
+
+            queue.close();
+            QVERIFY(queue.open(path));
+            QCOMPARE(queue.serverGeneration(), restored);
+            QVERIFY2(engine.recoverReplica(restored, note, note, editor, &pulled, &error), qPrintable(error));
+            QCOMPARE(pulled, 2);
+        }
+        QSqlDatabase::removeDatabase(name);
+        QCOMPARE(queue.getDocumentCursor(note), qint64(2));
+        QVERIFY(queue.pendingReplicaRecovery().isEmpty());
+        QCOMPARE(editor.getText(), std::string("peer-keep-Ω"));
+        const auto outbox = queue.peekPending();
+        QCOMPARE(outbox.size(), 1);
+        QVERIFY(outbox.first().change_id.startsWith(QStringLiteral("recovery:") + restored));
+        restoredPeer.applyUpdate({outbox.first().delta_blob.begin(), outbox.first().delta_blob.end()});
+        QCOMPARE(restoredPeer.getText(), editor.getText());
+    }
+
     void metadataMoveSurvivesProcessCrash() {
         QTemporaryDir directory;
         const auto original = QByteArray::fromHex("efbbbf") + QByteArray("Metadataneedle\r\n");

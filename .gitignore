@@ -17,3 +17,5 @@ __pycache__/
 /docs/implementation_plan.gemini.md
 /.vcpkg/
 /vcpkg_installed/
+/.env
+*.lotus-backup

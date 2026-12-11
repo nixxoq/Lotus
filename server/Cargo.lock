@@ -560,6 +560,7 @@ dependencies = [
  "futures-util",
  "hex",
  "http-body-util",
+ "libc",
  "ring",
  "rusqlite",
  "serde",

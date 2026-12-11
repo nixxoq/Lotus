@@ -189,7 +189,9 @@ public slots:
     void runLiveSync() {
         if (m_is_syncing.load() || m_waiting_for_preparation || !m_engine
             || QThread::currentThread()->isInterruptionRequested()) return;
-        if (std::exchange(m_live_reconcile, false)) {
+        if (std::exchange(m_live_reconcile, false) || (m_session && !m_network_ready)) {
+            m_live_pulls.clear();
+            m_live_push = false;
             requestSyncCycle(true);
             return;
         }
@@ -199,7 +201,7 @@ public slots:
         emit syncStarted();
         QString push_error;
         const int flushed = push ? m_engine->flushPendingQueue(50, true, &push_error) : 0;
-        if (!push_error.isEmpty()) emit syncFailed(push_error);
+        if (!push_error.isEmpty()) reportFailure(push_error);
         if (flushed == 50) m_live_push = true;
         int total = 0;
         for (const auto &id : pulls) {
@@ -209,11 +211,12 @@ public slots:
             int pulled = 0;
             QString error;
             if (!m_engine->pullAndApplyRemoteDeltas(id, *doc, &pulled, &error) && !error.isEmpty())
-                emit syncFailed(QStringLiteral("Live pull failed: ") + error);
+                reportFailure(QStringLiteral("Live pull failed: ") + error);
             total += pulled;
             if (pulled > 0) emit remoteDeltasApplied(id);
         }
-        if (push && !QThread::currentThread()->isInterruptionRequested()) flushRevisionHistory();
+        if (push && (!m_session || m_network_ready) && !QThread::currentThread()->isInterruptionRequested())
+            flushRevisionHistory();
         if (m_status_requested || hasAttachmentCancellations()) finishAttachmentRequests();
         m_is_syncing.store(false);
         emit syncCompleted(flushed, total);
@@ -252,6 +255,15 @@ public slots:
             int listingStatus = 0;
             const bool ready = m_session->reconcile(m_pending_token, docs_copy, &changed_ids, &errors, m_protected_ids,
                 [this](const QString &id) { return isProtected(id); }, m_locally_edited_ids, &listingStatus);
+            const auto http = std::static_pointer_cast<HttpSyncTransport>(m_transport);
+            const auto generation = http->pinnedServerGeneration();
+            if (generation != m_server_generation) {
+                m_server_generation = generation;
+                m_network_ready = false;
+                emit liveGenerationChanged(generation, false);
+            }
+            m_read_only = m_session->isReadOnly();
+            if (const auto role = m_session->restoredRole(); !role.isEmpty()) emit restoredRoleChanged(role);
             {
                 std::lock_guard<std::mutex> lock(m_docs_mutex);
                 for (auto it = docs_copy.cbegin(); it != docs_copy.cend(); ++it) {
@@ -270,12 +282,21 @@ public slots:
                 }
             }
             metadata_changed = changed_ids;
-            for (const auto &error : errors) emit syncFailed(error);
+            for (const auto &error : errors) reportFailure(error);
             if (!ready) {
                 if (listingStatus == 401 || listingStatus == 403 || listingStatus == 404) emit membershipCheckNeeded();
                 complete(0, 0);
                 return;
             }
+        }
+
+        if (m_session && !recoverReplicas(docs_copy, &total_pulled)) {
+            complete(0, total_pulled);
+            return;
+        }
+        if (m_session && !m_network_ready) {
+            m_network_ready = true;
+            emit liveGenerationChanged(m_server_generation, true);
         }
 
         if (!m_read_only && !respect_backoff && !m_queue->retryFailedChanges()) {
@@ -297,21 +318,26 @@ public slots:
                     emit remoteDeltasApplied(it.key());
                 }
                 if (!success && !pull_err.isEmpty()) {
-                    emit syncFailed(QStringLiteral("Delta pull failed for doc %1: %2").arg(it.key(), pull_err));
+                    reportFailure(QStringLiteral("Delta pull failed for doc %1: %2").arg(it.key(), pull_err));
                 }
             }
         }
 
+        if (m_session && !m_network_ready) {
+            complete(0, total_pulled);
+            return;
+        }
         QString push_error;
         const int flushed = m_read_only || QThread::currentThread()->isInterruptionRequested()
             ? 0 : m_engine->flushPendingQueue(50, respect_backoff, &push_error);
-        if (!push_error.isEmpty()) emit syncFailed(push_error);
-        if (!QThread::currentThread()->isInterruptionRequested()) flushRevisionHistory();
-        if (m_attachments && !QThread::currentThread()->isInterruptionRequested()) {
+        if (!push_error.isEmpty()) reportFailure(push_error);
+        if ((!m_session || m_network_ready) && !QThread::currentThread()->isInterruptionRequested())
+            flushRevisionHistory();
+        if (m_attachments && m_network_ready && !QThread::currentThread()->isInterruptionRequested()) {
             QString error;
             if (!m_attachments->synchronize(m_pending_token, &error, [this](const QString &path, quint64 offset, quint64 size) {
                     emit attachmentProgress(path, offset, size);
-                }, [this] { return hasAttachmentCancellations(); }, m_read_only)) emit syncFailed(QStringLiteral("Attachments: ") + error);
+                }, [this] { return hasAttachmentCancellations(); }, m_read_only)) reportFailure(QStringLiteral("Attachments: ") + error);
         }
         complete(flushed, total_pulled);
     }
@@ -336,6 +362,9 @@ signals:
     void syncCompleted(int flushed, int pulled);
     void syncFailed(const QString &error);
     void membershipCheckNeeded();
+    void liveGenerationChanged(const QString &generation, bool ready);
+    void restoredRoleChanged(const QString &role);
+    void readOnlyReplicaRecovered(const QString &document_id, const QString &preserved_path);
     void remoteDeltasApplied(const QString &document_id);
     void documentMetadataChanged(const QString &document_id, const QString &old_path,
                                  const QString &new_path, bool deleted);
@@ -346,6 +375,50 @@ signals:
     void revisionBodyReady(const QString &local_id, const QString &revision_id, const QByteArray &body, const QString &error);
 
 private:
+    void reportFailure(const QString &error) {
+        if (m_session && m_network_ready && (error.contains(QStringLiteral("SERVER_RESTORED"))
+            || error.contains(QStringLiteral("CLIENT_UPGRADE_REQUIRED")))) {
+            m_network_ready = false;
+            emit liveGenerationChanged(m_server_generation, false);
+            m_live_reconcile = true;
+        }
+        emit syncFailed(error);
+    }
+
+    bool recoverReplicas(const SyncSession::Documents &documents, int *pulled) {
+        const auto recovery = m_queue->pendingReplicaRecovery();
+        if (!m_queue->lastError().isEmpty()) {
+            reportFailure(m_queue->lastError());
+            return false;
+        }
+        for (const auto &id : recovery) {
+            if (QThread::currentThread()->isInterruptionRequested()) return false;
+            const auto record = m_queue->document(id);
+            QString error = m_queue->lastError();
+            if (error.isEmpty() && (!record || record->deleted || record->server_id.isEmpty())) {
+                if (m_queue->finishReplicaRecovery(id)) continue;
+                error = m_queue->lastError();
+            }
+            const auto document = documents.value(id);
+            if (error.isEmpty() && !document)
+                error = QStringLiteral("No local replica for recovery");
+            QString preserved;
+            std::function<bool(const QString &, QString *)> preserveReadOnly;
+            if (m_read_only) preserveReadOnly = [&](const QString &markdown, QString *failure) {
+                return m_session->preserveViewerReplica(m_server_generation, *record, markdown, &preserved, failure);
+            };
+            if (error.isEmpty() && m_engine->recoverReplica(m_server_generation, id, record->server_id,
+                                                          *document, pulled, &error, preserveReadOnly)) {
+                if (preserveReadOnly) emit readOnlyReplicaRecovered(id, preserved);
+                else emit remoteDeltasApplied(id);
+                continue;
+            }
+            reportFailure(QStringLiteral("Recovery failed for %1: %2").arg(id, error));
+            return false;
+        }
+        return true;
+    }
+
     bool verifyHistoryBinding(const HttpSyncTransport &http, QString *error) {
         auto endpoint = http.baseUrl().adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery |
             QUrl::RemoveFragment | QUrl::StripTrailingSlash | QUrl::NormalizePathSegments);
@@ -399,7 +472,8 @@ private:
                 // Earlier servers do not expose history. Local revisions remain available.
                 if (remote.http_status == 404) break;
                 if (!QThread::currentThread()->isInterruptionRequested())
-                    emit syncFailed(QStringLiteral("History: ") + remote.error);
+                    reportFailure(QStringLiteral("History: ") + remote.error);
+                if (m_session && !m_network_ready) break;
                 if (remote.http_status == 0 || remote.http_status == 401 || remote.http_status >= 500) break;
                 continue;
             }
@@ -468,7 +542,8 @@ private:
     void finishAttachmentRequests() {
         const bool was_syncing = m_is_syncing.exchange(true);
         if (m_attachments && !QThread::currentThread()->isInterruptionRequested()) {
-            while (hasAttachmentCancellations() && !QThread::currentThread()->isInterruptionRequested()) {
+            while (m_network_ready && hasAttachmentCancellations()
+                   && !QThread::currentThread()->isInterruptionRequested()) {
                 QSet<QString> paths;
                 {
                     std::lock_guard<std::mutex> lock(m_attachment_mutex);
@@ -476,7 +551,7 @@ private:
                 }
                 for (const auto &path : paths) {
                     QString error;
-                    if (!m_read_only && !m_attachments->cancel(path, m_pending_token, &error)) emit syncFailed(QStringLiteral("Attachments: ") + error);
+                    if (!m_read_only && !m_attachments->cancel(path, m_pending_token, &error)) reportFailure(QStringLiteral("Attachments: ") + error);
                 }
             }
             emitAttachmentStatuses();
@@ -494,6 +569,8 @@ private:
     std::mutex m_attachment_mutex;
     QSet<QString> m_cancel_attachments;
     bool m_status_requested{false};
+    bool m_network_ready{false};
+    QString m_server_generation;
     QString m_initialization_error;
     QTimer *m_timer{nullptr};
     std::mutex m_docs_mutex;
@@ -532,6 +609,9 @@ SyncWorker::SyncWorker(const QString &db_path,
     connect(m_task, &SyncWorkerTask::syncCompleted, this, &SyncWorker::syncCompleted);
     connect(m_task, &SyncWorkerTask::syncFailed, this, &SyncWorker::syncFailed);
     connect(m_task, &SyncWorkerTask::membershipCheckNeeded, this, &SyncWorker::membershipCheckNeeded);
+    connect(m_task, &SyncWorkerTask::liveGenerationChanged, this, &SyncWorker::liveGenerationChanged);
+    connect(m_task, &SyncWorkerTask::restoredRoleChanged, this, &SyncWorker::restoredRoleChanged);
+    connect(m_task, &SyncWorkerTask::readOnlyReplicaRecovered, this, &SyncWorker::readOnlyReplicaRecovered);
     connect(m_task, &SyncWorkerTask::remoteDeltasApplied, this, &SyncWorker::remoteDeltasApplied);
     connect(m_task, &SyncWorkerTask::documentMetadataChanged, this, &SyncWorker::documentMetadataChanged);
     connect(m_task, &SyncWorkerTask::localPreparationRequested, this, &SyncWorker::localPreparationRequested);

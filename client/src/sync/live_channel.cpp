@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
+#include <QSignalBlocker>
 #include <QUuid>
 #include <algorithm>
 
@@ -36,24 +37,45 @@ LiveChannel::LiveChannel(const QUrl &base, const QString &vault, const QString &
     connect(&m_socket, &QWebSocket::errorOccurred, this, [this] {
         if (m_socket.state() == QAbstractSocket::UnconnectedState) delayReconnect();
     });
-    if (base.isValid() && !base.host().isEmpty() && base.userInfo().isEmpty() && isUuid(vault) &&
-        (base.scheme() == QStringLiteral("http") || base.scheme() == QStringLiteral("https"))) {
-        m_retry.start(0);
-    } else {
+    m_valid_endpoint = base.isValid() && !base.host().isEmpty() && base.userInfo().isEmpty() && isUuid(vault)
+        && (base.scheme() == QStringLiteral("http") || base.scheme() == QStringLiteral("https"));
+    if (!m_valid_endpoint) {
         QTimer::singleShot(0, this, [this] { emit statusChanged(tr("Live unavailable · Invalid server URL")); });
     }
 }
 
+void LiveChannel::setServerGeneration(const QString &generation, bool ready) {
+    if (!m_valid_endpoint || m_revoked || (m_generation == generation && m_generation_ready == ready)) return;
+    m_generation = generation;
+    m_generation_ready = ready;
+    m_retry.stop();
+    m_deadline.stop();
+    m_backoff = 500;
+    m_ready = false;
+    m_waiting = false;
+    m_subscribed.clear();
+    m_inFlight.clear();
+    {
+        const QSignalBlocker blocker(&m_socket);
+        m_socket.abort();
+    }
+    emit disconnected();
+    if (ready) m_retry.start(0);
+    else emit statusChanged(tr("Live reconnecting · Server recovery"));
+}
+
 void LiveChannel::open() {
+    if (!m_generation_ready) return;
     emit statusChanged(tr("Live connecting"));
     QNetworkRequest request(m_url);
     request.setRawHeader("Authorization", "Bearer " + m_token.toUtf8());
+    if (!m_generation.isEmpty()) request.setRawHeader("X-Lotus-Generation", m_generation.toLatin1());
     m_deadline.start(5000);
     m_socket.open(request);
 }
 
 void LiveChannel::delayReconnect() {
-    if (m_revoked) return;
+    if (m_revoked || !m_generation_ready) return;
     m_deadline.stop();
     m_ready = false;
     m_waiting = false;

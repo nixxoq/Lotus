@@ -263,6 +263,11 @@ const MIGRATIONS: &[Migration] = &[
         END;
         "#,
     },
+    Migration {
+        version: 10,
+        description: "Fence synchronization across server restores",
+        sql: "CREATE TABLE server_recovery (singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL, restored INTEGER NOT NULL CHECK(restored IN (0,1)));",
+    },
 ];
 
 /// Configures SQLite pragmas for concurrency, safety, and durability.

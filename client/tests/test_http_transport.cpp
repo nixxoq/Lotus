@@ -19,6 +19,15 @@ using namespace lotus_sync;
 namespace {
 const QString documentId = QStringLiteral("2a2f4143-a450-47d4-81ea-85052cf01d21");
 const QString vaultId = QStringLiteral("3a2f4143-a450-47d4-81ea-85052cf01d21");
+const QByteArray oldGeneration = "4a2f4143-a450-47d4-81ea-85052cf01d21";
+const QByteArray newGeneration = "5a2f4143-a450-47d4-81ea-85052cf01d21";
+
+bool legacyDiscovery(QTcpSocket *socket, const QByteArray &request) {
+    if (!request.startsWith("GET /api/v1/server-state HTTP/")) return false;
+    socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    socket->disconnectFromHost();
+    return true;
+}
 
 // Uses real loopback HTTP while the transport runs its nested Qt event loop.
 class HttpFixture : public QTcpServer {
@@ -38,6 +47,10 @@ public:
                         contentLength = header.mid(header.indexOf(':') + 1).trimmed().toInt();
                 }
                 if (m_request.size() < headerEnd + 4 + contentLength) return;
+                if (legacyDiscovery(socket, m_request)) {
+                    m_request.clear();
+                    return;
+                }
                 m_answered = true;
                 if (!m_respond) return;
                 socket->write("HTTP/1.1 " + QByteArray::number(m_status) + " Response\r\n"
@@ -83,6 +96,7 @@ public:
                         length = header.mid(header.indexOf(':') + 1).trimmed().toLongLong();
                 if (bytes->size() < headerEnd + 4 + length) return;
                 socket->setProperty("answered", true);
+                if (legacyDiscovery(socket, *bytes)) return;
                 ++requests;
                 const auto response = m_handler(bytes->left(bytes->indexOf("\r\n")),
                     QJsonDocument::fromJson(bytes->mid(headerEnd + 4)).object());
@@ -104,12 +118,12 @@ private:
 class AttachmentFixture : public QTcpServer {
 public:
     using Handler = std::function<QByteArray(const QByteArray &)>;
-    explicit AttachmentFixture(Handler handler) : m_handler(std::move(handler)) {
-        connect(this, &QTcpServer::newConnection, this, [this] {
+    explicit AttachmentFixture(Handler handler, bool legacy = true) : m_handler(std::move(handler)) {
+        connect(this, &QTcpServer::newConnection, this, [this, legacy] {
             auto *socket = nextPendingConnection();
             auto bytes = std::make_shared<QByteArray>();
             connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-            connect(socket, &QTcpSocket::readyRead, this, [this, socket, bytes] {
+            connect(socket, &QTcpSocket::readyRead, this, [this, socket, bytes, legacy] {
                 bytes->append(socket->readAll());
                 const auto end = bytes->indexOf("\r\n\r\n");
                 if (end < 0 || socket->property("answered").toBool()) return;
@@ -119,6 +133,7 @@ public:
                         length = header.mid(header.indexOf(':') + 1).trimmed().toLongLong();
                 if (bytes->size() < end + 4 + length) return;
                 socket->setProperty("answered", true);
+                if (legacy && legacyDiscovery(socket, *bytes)) return;
                 ++requests;
                 const auto response = m_handler(*bytes);
                 socket->write(response);
@@ -176,6 +191,41 @@ QJsonObject document(const QString &path = QStringLiteral("note.md"), qint64 ver
 class TestHttpTransport : public QObject {
     Q_OBJECT
 private slots:
+    void restoredServerRejectsAWellFormedReplyWithTheWrongGeneration() {
+        QByteArray current = oldGeneration;
+        QList<QByteArray> pushes;
+        AttachmentFixture server([&](const QByteArray &request) {
+            const auto header = "X-Lotus-Generation: " + current + "\r\n";
+            if (request.startsWith("GET /api/v1/server-state HTTP/")) {
+                const QJsonObject state{{"generation", QString::fromLatin1(current)},
+                                        {"restore_protocol", 1}, {"restored", current == newGeneration}};
+                return attachmentResponse(200, QJsonDocument(state).toJson(), header);
+            }
+            pushes.append(request);
+            const QJsonObject reply{{"status", "ok"}, {"document_id", documentId}, {"delta_id", 19}};
+            return attachmentResponse(201, QJsonDocument(reply).toJson(), header);
+        }, false);
+        HttpSyncTransport transport(server.url());
+        const auto oldState = transport.serverState();
+        QCOMPARE(oldState.generation.toUtf8(), oldGeneration);
+        QVERIFY(!oldState.restored);
+        transport.pinServerGeneration(oldState.generation);
+        current = newGeneration;
+        const auto stale = transport.pushDelta("token", documentId, 7, 0, QByteArray::fromHex("0000"));
+        QCOMPARE(stale.error_message, QStringLiteral("SERVER_RESTORED"));
+        QCOMPARE(stale.http_status, 409);
+        QVERIFY(!stale.success);
+        QVERIFY(pushes.last().toLower().contains("x-lotus-generation: " + oldGeneration));
+
+        const auto recoveredState = transport.serverState();
+        QCOMPARE(recoveredState.generation.toUtf8(), newGeneration);
+        QVERIFY(recoveredState.restored);
+        transport.pinServerGeneration(recoveredState.generation);
+        const auto accepted = transport.pushDelta("token", documentId, 7, 0, QByteArray::fromHex("0000"));
+        QVERIFY2(accepted.success, qPrintable(accepted.error_message));
+        QVERIFY(pushes.last().toLower().contains("x-lotus-generation: " + newGeneration));
+    }
+
     void registrationShowsServerValidationMessage() {
         HttpFixture server(400, R"({"error":"BAD_REQUEST","message":"Password must be between 8 and 256 characters long","status":400})");
         QVERIFY(server.isListening());

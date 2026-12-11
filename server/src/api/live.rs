@@ -101,6 +101,12 @@ pub(super) struct LiveHub {
 }
 
 impl LiveHub {
+    pub(super) fn shutdown(&self) {
+        let peers = self.peers.lock().expect("live peers mutex poisoned");
+        for peer in peers.values() {
+            peer.close.send_replace(CloseCause::Closed);
+        }
+    }
     fn register(self: &Arc<Self>, user: Uuid, vault: Uuid) -> Result<Connection, ServerError> {
         let mut peers = self.peers.lock().expect("live peers mutex poisoned");
         if peers.len() >= MAX_SESSIONS

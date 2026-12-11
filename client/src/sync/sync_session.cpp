@@ -8,6 +8,9 @@
 
 #include <QCryptographicHash>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QUuid>
 #include <algorithm>
 
@@ -23,6 +26,19 @@ QByteArray encoded(const std::vector<uint8_t> &state) {
     return {reinterpret_cast<const char *>(state.data()), qsizetype(state.size())};
 }
 QByteArray digest(const QByteArray &data) { return QCryptographicHash::hash(data, QCryptographicHash::Sha256); }
+
+bool saveRecoveryCopy(const core::Vault &vault, const QString &relative, const QByteArray &contents,
+                      QString *path, QString *error) {
+    const auto recovery = QDir(vault.rootPath()).filePath(QStringLiteral(".lotus/recovery"));
+    *path = QDir(recovery).filePath(relative);
+    const auto written = core::AtomicFile::writeAtomicPreserving(*path, contents, recovery, {}, false);
+    if (written.success) return true;
+    QByteArray existing;
+    if (core::AtomicFile::readMetadata(*path, &existing) && existing == contents) return true;
+    *error = written.error_message;
+    return false;
+}
+
 QString conflictPath(const LocalDocument &record) {
     const QFileInfo info(record.relative_path);
     const auto suffix = QStringLiteral(" (conflict %1)").arg(record.local_id);
@@ -616,11 +632,26 @@ bool SyncSession::enroll(const QString &token, const Documents &documents, QStri
     return true;
 }
 
+bool SyncSession::preserveViewerReplica(const QString &generation, const LocalDocument &record,
+        const QString &markdown, QString *path, QString *error) const {
+    QByteArray original;
+    QString readError;
+    const bool read = m_vault.readFile(record.relative_path, &original, &readError);
+    const auto encoding = core::BytePreservation::analyze(original);
+    const auto bytes = read && encoding.is_valid_utf8
+        ? core::BytePreservation::serializeEdited(markdown, encoding) : markdown.toUtf8();
+    const auto relative = QStringLiteral("Server restore %1/%2/%3/%4")
+        .arg(generation, record.local_id, QString::fromLatin1(digest(bytes).toHex()),
+             QFileInfo(record.relative_path).fileName());
+    return saveRecoveryCopy(m_vault, relative, bytes, path, error);
+}
+
 bool SyncSession::reconcile(const QString &token, Documents &documents, QStringList *changed_ids,
                             QStringList *errors, const QSet<QString> &protected_ids,
                             const std::function<bool(const QString &)> &is_protected,
                             const QSet<QString> &locally_edited_ids, int *listing_status) {
     if (listing_status) *listing_status = 0;
+    m_restored_role.clear();
     errors->clear();
     changed_ids->clear();
     const auto fail = [&](const QString &message) { errors->append(message); return false; };
@@ -639,6 +670,30 @@ bool SyncSession::reconcile(const QString &token, Documents &documents, QStringL
         QString error;
         if (!recoverLocalMetadata(m_queue, m_vault, &error)) return fail(error);
         if (!m_queue.bindRemoteVault(endpoint.toString(QUrl::FullyEncoded), m_vault_id, &error)) return fail(error);
+        const auto previous_generation = m_queue.serverGeneration();
+        if (!m_queue.lastError().isEmpty()) return fail(m_queue.lastError());
+        const auto server_state = m_transport->serverState();
+        if (!server_state.error.isEmpty()) return fail(server_state.error);
+        if (server_state.generation.isEmpty() && !previous_generation.isEmpty())
+            return fail(QStringLiteral("Server no longer advertises its recovery generation"));
+        const bool recovering = previous_generation != server_state.generation
+            && (!previous_generation.isEmpty() || server_state.restored);
+        m_transport->pinServerGeneration(server_state.generation);
+        const auto pending_recovery = m_queue.pendingReplicaRecovery();
+        if (!m_queue.lastError().isEmpty()) return fail(m_queue.lastError());
+        if (recovering || !pending_recovery.isEmpty()) {
+            const auto access = m_transport->listVaults(token);
+            if (listing_status) *listing_status = access.http_status;
+            if (!access.error.isEmpty()) return fail(access.error);
+            const auto current = std::find_if(access.vaults.cbegin(), access.vaults.cend(),
+                [&](const auto &vault) { return vault.id == m_vault_id; });
+            if (current == access.vaults.cend()) {
+                if (listing_status) *listing_status = 403;
+                return fail(QStringLiteral("Access to the restored vault is unavailable. Your local edits are preserved."));
+            }
+            m_restored_role = current->role;
+            m_read_only = current->role == QStringLiteral("viewer");
+        }
         const auto listing = m_transport->listDocuments(token, m_vault_id);
         if (listing_status) *listing_status = listing.http_status;
         if (!listing.success) return fail(listing.error_message);
@@ -652,6 +707,36 @@ bool SyncSession::reconcile(const QString &token, Documents &documents, QStringL
                 return fail(QStringLiteral("Remote metadata contains colliding IDs or paths"));
             if (!info.deleted) paths.insert(normalized);
             remote.insert(info.document_id, info);
+        }
+        if (previous_generation != server_state.generation) {
+            QMap<QString, RecoveredDocumentMetadata> restore_metadata;
+            if (recovering) {
+                for (auto it = remote.cbegin(); it != remote.cend(); ++it)
+                    restore_metadata.insert(it.key(), {it->deleted});
+                const auto previous = m_queue.documents();
+                if (!m_queue.lastError().isEmpty()) return fail(m_queue.lastError());
+                QJsonArray changes;
+                for (const auto &record : previous) {
+                    const auto info = remote.constFind(record.server_id);
+                    if (info == remote.cend() || info->deleted
+                        || (!record.deleted && record.relative_path == info->path)) continue;
+                    changes.append(QJsonObject{{"document_id", record.server_id},
+                        {"local_path", record.relative_path},
+                        {"locally_deleted", record.deleted},
+                        {"restored_path", info->path}});
+                }
+                if (!changes.isEmpty()) {
+                    const auto bytes = QJsonDocument(changes).toJson(QJsonDocument::Indented);
+                    const auto relative = QStringLiteral("Server restore %1/metadata-%2.json")
+                        .arg(server_state.generation, QString::fromLatin1(digest(bytes).toHex()));
+                    QString path;
+                    if (!saveRecoveryCopy(m_vault, relative, bytes, &path, &error)) return fail(error);
+                    errors->append(QStringLiteral("Server restore changed note paths or deletion status. "
+                                                  "Previous local metadata was saved in %1").arg(path));
+                }
+            }
+            if (!m_queue.stageServerGeneration(server_state.generation, m_vault_id, recovering,
+                    !m_read_only, restore_metadata, &error)) return fail(error);
         }
         const auto recovery_dir = QDir(m_vault.rootPath()).filePath(QStringLiteral(".lotus/recovery"));
         const auto move = [&](const LocalDocument &record, const QString &destination) {
@@ -749,7 +834,7 @@ bool SyncSession::reconcile(const QString &token, Documents &documents, QStringL
             if (!record.deleted && info.path == record.relative_path) {
                 if (!m_queue.applyRemoteMetadata(record.local_id, record.relative_path, info.path, info.version, false)) return fail(m_queue.lastError());
             } else if (!m_read_only && (record.deleted || record.relative_path != record.remote_path)) {
-                const auto key = QStringLiteral("metadata:%1:%2:%3").arg(record.server_id).arg(info.version)
+                const auto key = QStringLiteral("metadata:%1:%2:%3:%4").arg(server_state.generation, record.server_id).arg(info.version)
                     .arg(QString::fromLatin1(digest(record.deleted ? QByteArray("delete") : record.relative_path.toUtf8()).toHex()));
                 const auto result = record.deleted
                     ? m_transport->deleteDocument(token, record.server_id, info.version, key)

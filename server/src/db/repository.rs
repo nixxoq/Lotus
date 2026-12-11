@@ -11,6 +11,14 @@ use uuid::Uuid;
 /// Thread-safe database access repository managing the SQLite connection.
 pub struct Database {
     conn: Mutex<Connection>,
+    recovery: RecoveryState,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RecoveryState {
+    pub generation: String,
+    pub restored: bool,
+    pub restore_protocol: u32,
 }
 
 impl Database {
@@ -30,9 +38,39 @@ impl Database {
         configure_pragmas(&conn, is_memory)?;
         run_migrations(&mut conn)?;
 
+        conn.execute(
+            "INSERT OR IGNORE INTO server_recovery VALUES (1, ?1, 0)",
+            [Uuid::new_v4().to_string()],
+        )?;
+        let recovery = conn.query_row(
+            "SELECT generation, restored FROM server_recovery WHERE singleton=1",
+            [],
+            |row| {
+                Ok(RecoveryState {
+                    generation: row.get(0)?,
+                    restored: row.get(1)?,
+                    restore_protocol: 1,
+                })
+            },
+        )?;
+
         Ok(Self {
             conn: Mutex::new(conn),
+            recovery,
         })
+    }
+
+    pub fn recovery_state(&self) -> &RecoveryState {
+        &self.recovery
+    }
+
+    pub fn check_ready(&self) -> Result<(), ServerError> {
+        self.lock()?.query_row(
+            "SELECT generation FROM server_recovery WHERE singleton=1",
+            [],
+            |row| row.get::<_, String>(0),
+        )?;
+        Ok(())
     }
 
     /// Creates an isolated in-memory database for testing.

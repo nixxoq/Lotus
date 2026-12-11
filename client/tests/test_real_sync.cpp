@@ -163,6 +163,8 @@ private slots:
     void test_formatted_edit_and_local_undo_with_peer();
     void test_image_size_converges_and_does_not_change_attachment();
     void test_compacted_document_bootstraps_from_real_server();
+    void test_server_restore_recovers_acknowledged_and_offline_changes_data();
+    void test_server_restore_recovers_acknowledged_and_offline_changes();
 
 private:
     quint16 findFreePort();
@@ -3029,6 +3031,263 @@ void TestRealSync::test_compacted_document_bootstraps_from_real_server() {
     QCOMPARE(applied, 2);
     QCOMPARE(queue.getDocumentCursor(note.document_id), last.delta_id);
     QCOMPARE(fresh.getText(), source.getText());
+}
+
+void TestRealSync::test_server_restore_recovers_acknowledged_and_offline_changes_data() {
+    QTest::addColumn<bool>("viewer_after_restore");
+    QTest::newRow("two-writers") << false;
+    QTest::newRow("downgraded-to-viewer") << true;
+}
+
+void TestRealSync::test_server_restore_recovers_acknowledged_and_offline_changes() {
+    QFETCH(bool, viewer_after_restore);
+    QTemporaryDir managedDir, ownerDir, editorDir;
+    QVERIFY(managedDir.isValid() && ownerDir.isValid() && editorDir.isValid());
+    const auto port = findFreePort();
+    const QUrl url(QStringLiteral("http://127.0.0.1:%1").arg(port));
+    const auto binary = QStringLiteral(LOTUS_SERVER_BIN);
+    auto environment = QProcessEnvironment::systemEnvironment();
+    for (const auto &name : {"LOTUS_JWT_SECRET", "LOTUS_JWT_SECRET_FILE", "LOTUS_DATABASE_PATH",
+                             "LOTUS_PUBLIC_URL", "LOTUS_STORAGE_PATH", "LOTUS_SYNC_PRUNE"})
+        environment.remove(QString::fromLatin1(name));
+    environment.insert(QStringLiteral("LOTUS_DATA_DIR"), managedDir.filePath("managed"));
+    environment.insert(QStringLiteral("LOTUS_BIND_ADDRESS"), QStringLiteral("127.0.0.1:%1").arg(port));
+    environment.insert(QStringLiteral("LOTUS_PBKDF2_ITERATIONS"), QStringLiteral("1000"));
+    environment.insert(QStringLiteral("LOTUS_SYNC_PRUNE"), QStringLiteral("1"));
+
+    auto command = [&](const QStringList &arguments, const QByteArray &input = {}) {
+        QProcess process;
+        process.setProcessEnvironment(environment);
+        process.start(binary, arguments);
+        if (!process.waitForStarted(5000)) return std::pair{QByteArray(), process.errorString()};
+        if (!input.isEmpty()) process.write(input);
+        process.closeWriteChannel();
+        if (!process.waitForFinished(15000)) {
+            process.kill();
+            process.waitForFinished(3000);
+            return std::pair{QByteArray(), QStringLiteral("Server command timed out")};
+        }
+        const auto error = process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0
+            ? QString::fromUtf8(process.readAllStandardError()) : QString();
+        return std::pair{process.readAllStandardOutput(), error};
+    };
+
+    const auto initialized = command({"init"});
+    QVERIFY2(initialized.second.isEmpty(), qPrintable(initialized.second));
+
+    QProcess process;
+    process.setProcessEnvironment(environment);
+    process.setProgram(binary);
+    const auto stop = [&] {
+        if (process.state() == QProcess::NotRunning) return true;
+        process.terminate();
+        if (process.waitForFinished(5000)) return process.exitStatus() == QProcess::NormalExit;
+        process.kill();
+        process.waitForFinished(3000);
+        return false;
+    };
+    const auto guard = qScopeGuard([&] { stop(); });
+    HttpSyncTransport controller(url, 500);
+
+    process.start();
+    QVERIFY(process.waitForStarted(5000));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.serverState().generation.isEmpty(), 5000);
+    const auto original = controller.serverState();
+    QVERIFY(!original.restored);
+    controller.pinServerGeneration(original.generation);
+
+    const auto owner = controller.registerUser("restore_owner", "restore-owner-password");
+    QVERIFY2(owner.success, qPrintable(owner.error_message));
+    const auto editor = controller.registerUser("restore_editor", "restore-editor-password");
+    QVERIFY2(editor.success, qPrintable(editor.error_message));
+    const auto remote = controller.createVault(owner.token, QStringLiteral("Restore test"));
+    QVERIFY2(remote.success, qPrintable(remote.error_message));
+    const auto setRole = [&](const QString &role) {
+        return controller.sharingRequest("POST", "vaults/" + remote.vault_id + "/members",
+            owner.token, {{"user_id", editor.user_id}, {"role", role}});
+    };
+    const QString backupRole = viewer_after_restore ? QStringLiteral("viewer") : QStringLiteral("editor");
+    const auto member = setRole(backupRole);
+    QCOMPARE(member.status, 204);
+
+    const auto write = [](const QString &path, const QByteArray &data) {
+        QFile file(path);
+        return QDir().mkpath(QFileInfo(file).absolutePath()) && file.open(QIODevice::WriteOnly)
+            && file.write(data) == data.size();
+    };
+    const QString name = QStringLiteral("Note.md");
+    const QString ownerPath = ownerDir.filePath(name);
+    const QString editorPath = editorDir.filePath(name);
+    QVERIFY(write(ownerPath, "base x\n"));
+    const QString originalPath = QStringLiteral("Original path.md");
+    const QString oldGenerationPath = QStringLiteral("Old generation name.md");
+    const QString newGenerationPath = QStringLiteral("New generation name.md");
+    QVERIFY(write(ownerDir.filePath(originalPath), "A note with a name change\n"));
+
+    ui::MainWindow a(ownerDir.path());
+    QVERIFY(a.openFile(ownerPath));
+    QVERIFY(a.configureSync(url, owner.token, remote.vault_id));
+    a.triggerSync();
+    QTRY_VERIFY_WITH_TIMEOUT(!a.changeQueue().getServerDocumentId(name).isEmpty(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(!a.changeQueue().getServerDocumentId(originalPath).isEmpty(), 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(a.changeQueue().pendingCount(), 0, 10000);
+    const auto remoteId = a.changeQueue().getServerDocumentId(name);
+    const auto renamedId = a.changeQueue().getServerDocumentId(originalPath);
+    const auto renameVersion = [&] {
+        const auto listing = controller.listDocuments(owner.token, remote.vault_id);
+        for (const auto &note : listing.documents) if (note.document_id == renamedId) return note.version;
+        return qint64(0);
+    };
+    {
+        ui::MainWindow b(editorDir.path());
+        QVERIFY(b.configureSync(url, editor.token, remote.vault_id, {}, backupRole));
+        b.triggerSync();
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(editorPath), 10000);
+        QVERIFY(b.openFile(editorPath));
+        QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), QStringLiteral("base x\n"), 10000);
+        QCOMPARE(b.changeQueue().serverGeneration(), original.generation);
+    }
+    const auto compacted = controller.sharingRequest("POST", "sync/compact/" + remoteId, owner.token);
+    QCOMPARE(compacted.status, 200);
+    QVERIFY(compacted.data.object().value("pruned_through_delta_id").toInteger() > 0);
+    const auto [archive, backupError] = command({"backup"});
+    QVERIFY2(backupError.isEmpty(), qPrintable(backupError));
+    QVERIFY(!archive.isEmpty());
+    QCOMPARE(controller.serverState().generation, original.generation);
+    QCOMPARE(setRole(QStringLiteral("editor")).status, 204);
+    const auto renamedBeforeRestore = controller.renameDocument(owner.token, renamedId, oldGenerationPath, renameVersion(),
+        QStringLiteral("rename-in-old-generation"));
+    QVERIFY2(renamedBeforeRestore.success, qPrintable(renamedBeforeRestore.error_message));
+    a.triggerSync();
+    QTRY_COMPARE_WITH_TIMEOUT(a.changeQueue().getServerDocumentId(oldGenerationPath), renamedId, 10000);
+
+    const auto binaryBytes = QByteArray::fromHex("00ee691af000");
+    QVERIFY(write(ownerDir.filePath("assets/recovered.bin"), binaryBytes));
+    auto cursor = a.editor()->textCursor();
+    cursor.setPosition(5);
+    cursor.deleteChar();
+    cursor.movePosition(QTextCursor::End);
+    cursor.insertText(QStringLiteral("Owner 🚀 [asset](assets/recovered.bin)\n"));
+    QVERIFY(a.editor()->saveFile());
+    a.triggerSync();
+    const QString ownerText = QStringLiteral("base \nOwner 🚀 [asset](assets/recovered.bin)\n");
+    QCOMPARE(a.editor()->toPlainText(), ownerText);
+    QTRY_COMPARE_WITH_TIMEOUT(a.changeQueue().pendingCount(), 0, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.listAttachments(owner.token, remote.vault_id).attachments.size() == 1, 10000);
+
+    auto publishedRevision = [&] {
+        QList<RevisionInfo> revisions;
+        QString error;
+        if (!controller.fetchRevisionHistory(owner.token, remoteId, &revisions, &error)) return QString();
+        const auto hash = QString::fromLatin1(
+            QCryptographicHash::hash(ownerText.toUtf8(), QCryptographicHash::Sha256).toHex());
+        for (const auto &version : revisions) if (version.sha256 == hash) return version.id;
+        return QString();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!publishedRevision().isEmpty(), 10000);
+    const auto revisionId = publishedRevision();
+
+    const auto newPath = ownerDir.filePath("After backup.md");
+    QVERIFY(write(newPath, "A new note after backup\n"));
+    a.triggerSync();
+    QTRY_VERIFY_WITH_TIMEOUT(!a.changeQueue().getServerDocumentId("After backup.md").isEmpty(), 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(a.changeQueue().pendingCount(), 0, 10000);
+    const auto newNoteId = a.changeQueue().getServerDocumentId("After backup.md");
+
+    QVERIFY(stop());
+    ui::MainWindow b(editorDir.path());
+    QVERIFY(b.configureSync(url, editor.token, remote.vault_id, {}, "editor"));
+    QVERIFY(b.openFile(editorPath));
+    auto offline = b.editor()->textCursor();
+    offline.setPosition(0);
+    offline.insertText(QStringLiteral("Offline Ω\n"));
+    QVERIFY(b.editor()->saveFile());
+    QVERIFY(b.changeQueue().pendingCount() > 0);
+    const auto expected = viewer_after_restore ? ownerText : QStringLiteral("Offline Ω\n") + ownerText;
+
+    QString lastGeneration = original.generation;
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto restored = command({"restore", "--confirm"}, archive);
+        QVERIFY2(restored.second.isEmpty(), qPrintable(restored.second));
+        process.start();
+        QVERIFY(process.waitForStarted(5000));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.serverState().generation.isEmpty(), 5000);
+        const auto state = controller.serverState();
+        QVERIFY(state.restored);
+        QVERIFY(state.generation != lastGeneration);
+        lastGeneration = state.generation;
+        controller.pinServerGeneration(state.generation);
+        const auto renamedAfterRestore = controller.renameDocument(owner.token, renamedId, newGenerationPath, renameVersion(),
+            QStringLiteral("rename-in-new-generation"));
+        QVERIFY2(renamedAfterRestore.success, qPrintable(renamedAfterRestore.error_message));
+        a.triggerSync();
+        b.triggerSync();
+        QTRY_COMPARE_WITH_TIMEOUT(a.changeQueue().serverGeneration(), state.generation, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(b.changeQueue().serverGeneration(), state.generation, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(a.editor()->toPlainText(), expected, 12000);
+        QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), expected, 12000);
+        QCOMPARE(b.editor()->isReadOnly(), viewer_after_restore);
+        QTRY_COMPARE_WITH_TIMEOUT(a.changeQueue().pendingCount(), 0, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(b.changeQueue().pendingCount(), 0, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(publishedRevision(), revisionId, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(b.changeQueue().getServerDocumentId("After backup.md"), newNoteId, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(a.changeQueue().getServerDocumentId(newGenerationPath), renamedId, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(b.changeQueue().getServerDocumentId(newGenerationPath), renamedId, 10000);
+        const auto recordedPath = [&] {
+            QDirIterator files(ownerDir.filePath(".lotus/recovery"), {QStringLiteral("metadata-*.json")},
+                               QDir::Files, QDirIterator::Subdirectories);
+            while (files.hasNext()) {
+                QFile copy(files.next());
+                if (copy.open(QIODevice::ReadOnly) && copy.readAll().contains(oldGenerationPath.toUtf8())) return true;
+            }
+            return false;
+        };
+        QVERIFY(recordedPath());
+        if (viewer_after_restore) {
+            const auto offlineCopy = [&] {
+                QDirIterator files(editorDir.filePath(".lotus/recovery"), {name}, QDir::Files,
+                                   QDirIterator::Subdirectories);
+                while (files.hasNext()) {
+                    QFile copy(files.next());
+                    if (copy.open(QIODevice::ReadOnly) && copy.readAll().contains(QStringLiteral("Offline Ω").toUtf8()))
+                        return true;
+                }
+                return false;
+            };
+            QVERIFY(offlineCopy());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(controller.listAttachments(owner.token, remote.vault_id).attachments.size() == 1, 10000);
+        QFile asset(editorDir.filePath("assets/recovered.bin"));
+        QTRY_VERIFY_WITH_TIMEOUT(asset.exists(), 10000);
+        QVERIFY(asset.open(QIODevice::ReadOnly));
+        QCOMPARE(asset.readAll(), binaryBytes);
+        for (const auto &path : {ownerPath, editorPath}) {
+            QFile note(path);
+            QVERIFY(note.open(QIODevice::ReadOnly));
+            QCOMPARE(note.readAll(), expected.toUtf8());
+        }
+
+        ChangeQueue fresh;
+        QVERIFY(fresh.open(":memory:"));
+        auto verified = SynchronizedDocument::create();
+        auto serverTransport = std::make_shared<HttpSyncTransport>(url);
+        serverTransport->pinServerGeneration(state.generation);
+        SyncEngine engine(fresh, serverTransport);
+        engine.setAuthToken(owner.token);
+        QString error;
+        QVERIFY2(engine.pullAndApplyRemoteDeltas(remoteId, verified, nullptr, &error), qPrintable(error));
+        QCOMPARE(QString::fromStdString(verified.getText()), expected);
+        if (pass == 1 && !viewer_after_restore) {
+            a.editor()->undo();
+            const auto undone = a.editor()->toPlainText();
+            QVERIFY(undone.startsWith(QStringLiteral("Offline Ω\n")));
+            QVERIFY(!undone.contains(QStringLiteral("Owner 🚀")));
+            QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), undone, 10000);
+            a.editor()->redo();
+            QTRY_COMPARE_WITH_TIMEOUT(b.editor()->toPlainText(), expected, 10000);
+        }
+        QVERIFY(stop());
+    }
 }
 
 QTEST_MAIN(TestRealSync)

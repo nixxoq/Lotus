@@ -97,6 +97,7 @@ void MainWindow::stopSyncSession() {
     if (m_live) disconnect(m_live.get(), nullptr, this, nullptr);
     m_live.reset();
     m_live_documents.clear();
+    m_pending_viewer_rebases.clear();
     clearPresence();
     m_live_connection_status.clear();
     refreshLiveStatus();
@@ -2575,6 +2576,33 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
     connect(m_sync_worker.get(), &lotus_sync::SyncWorker::membershipCheckNeeded, this, [this, generation] {
         if (generation == m_session_generation) checkVaultMembership();
     });
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::liveGenerationChanged, this,
+        [this, generation](const QString &serverGeneration, bool ready) {
+            if (generation != m_session_generation || !m_live) return;
+            refreshLiveDocuments();
+            m_live->setServerGeneration(serverGeneration, ready);
+        });
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::restoredRoleChanged, this,
+        [this, generation](const QString &role) {
+            if (generation != m_session_generation || role == m_server_role) return;
+            m_server_role = role;
+            for (const auto &session : m_sessions) {
+                session->owner->setVaultReadOnly(vaultWriteRestricted());
+                refreshDocumentViews(session);
+            }
+            saveSyncConfig();
+            refreshSharingActions();
+        });
+    connect(m_sync_worker.get(), &lotus_sync::SyncWorker::readOnlyReplicaRecovered, this,
+        [this, generation](const QString &id, const QString &path) {
+            if (generation != m_session_generation) return;
+            m_pending_viewer_rebases.insert(id);
+            onRemoteDeltasApplied(id);
+            if (!path.isEmpty()) {
+                m_warning_banner->setText(tr("Edits were kept in %1. The restored vault is read-only.").arg(path));
+                m_warning_banner->setVisible(true);
+            }
+        });
     connect(m_sync_worker.get(), &lotus_sync::SyncWorker::syncFailed, this, [this, generation](const QString &error) {
         if (m_session_generation == generation) onSyncFailed(error);
     });
@@ -2632,6 +2660,7 @@ bool MainWindow::configureSync(const QUrl &server_url, const QString &auth_token
         if (generation == m_session_generation) handleAccessRemoved();
     }, Qt::QueuedConnection);
     refreshLiveDocuments();
+    m_sync_worker->requestLiveSync({}, false, true);
     return true;
 }
 
@@ -2843,7 +2872,7 @@ void MainWindow::onSyncCompleted(int flushed, int pulled) {
     for (const auto &id : failed_projections) {
         // The editor owns its local candidate, which may include uncommitted edits.
         if (const auto session = sessionForId(id)) {
-            if (session->local_edits || session->pending) continue;
+            if ((session->local_edits || session->pending) && !m_pending_viewer_rebases.contains(id)) continue;
             DocumentScope scope(*this, session);
             onRemoteDeltasApplied(id);
             projection_failed = projection_failed || m_failed_checkpoint_projections.contains(id);
@@ -2924,6 +2953,7 @@ void MainWindow::onRemoteDeltasApplied(const QString &document_id) {
     }
     if (!metadata || metadata->deleted) {
         m_failed_checkpoint_projections.remove(document_id);
+        m_pending_viewer_rebases.remove(document_id);
         return;
     }
     QString path;
@@ -2942,6 +2972,32 @@ void MainWindow::onRemoteDeltasApplied(const QString &document_id) {
         return;
     }
     try {
+        if (m_pending_viewer_rebases.contains(document_id)) {
+            if (session && (session->pending || session->failed || session->local_edits)) {
+                const auto folder = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                const auto recovery = QDir(m_vault.rootPath()).filePath(
+                    QStringLiteral(".lotus/recovery/Read-only edits ") + folder);
+                if (!saveRemovedVaultEdits(recovery, &error)) {
+                    showProjectionError(error);
+                    return;
+                }
+            }
+            if (!materializeDocumentCheckpoint(*metadata)) return;
+            m_open_docs.remove(path);
+            if (session && session->owner->filePath() == path) {
+                const QScopedValueRollback applying(m_is_applying_remote_update, true);
+                if (!attachEditorDocument()) {
+                    m_failed_checkpoint_projections.insert(document_id);
+                    return;
+                }
+                session->pending = false;
+                session->failed = false;
+                session->local_edits = false;
+            }
+            m_pending_viewer_rebases.remove(document_id);
+            updatePreview();
+            return;
+        }
         auto shared = m_open_docs.value(path);
         if (!shared && m_sync_worker) shared = m_sync_worker->registeredDocument(document_id);
         if (!shared) {

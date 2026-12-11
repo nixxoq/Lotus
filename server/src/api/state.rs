@@ -16,6 +16,9 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn shutdown(&self) {
+        self.live.shutdown();
+    }
     pub fn new(db: Database, config: ServerConfig) -> Self {
         Self {
             db: Arc::new(db),

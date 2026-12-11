@@ -10,6 +10,7 @@ mod live;
 pub mod middleware;
 pub mod models;
 pub mod rate_limit;
+mod recovery;
 pub mod router;
 pub mod state;
 

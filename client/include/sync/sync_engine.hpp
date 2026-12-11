@@ -89,6 +89,10 @@ public:
                                  int *out_applied_count = nullptr,
                                  QString *out_error = nullptr);
 
+    bool recoverReplica(const QString &generation, const QString &local_id, const QString &remote_id,
+                        SynchronizedDocument &document, int *pulled, QString *error,
+                        const std::function<bool(const QString &, QString *)> &preserve_read_only = {});
+
     // Full bidirectional sync cycle: pull remote updates, then push queued local edits.
     bool syncDocument(const QString &vault_id,
                       const QString &document_id,
@@ -97,6 +101,8 @@ public:
     [[nodiscard]] int64_t lastSyncedServerClock(const QString &document_id) const;
 
 private:
+    bool pullUpdates(const QString &remote_id, qint64 after_id,
+                     const std::function<bool(const QByteArray &, qint64)> &consume, QString *error);
     ChangeQueue &m_queue;
     std::shared_ptr<ISyncTransport> m_transport;
     QString m_auth_token;

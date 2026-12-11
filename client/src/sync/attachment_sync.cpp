@@ -285,7 +285,8 @@ struct AttachmentSync::Impl {
         if (r.status.state == "published") return recordError(r, "Published attachments are immutable; cancellation is unavailable", error);
         r.status.state = "cancel_pending";
         if (!save(r, error)) return false;
-        if ((r.direction == "upload" || r.direction == "restart_upload") && !r.status.id.isEmpty()) {
+        if ((r.direction == "upload" || r.direction == "restart_upload" || r.direction == "restore_upload")
+            && !r.status.id.isEmpty()) {
             if (!binding(error)) return false;
             const auto response = transport->cancelAttachment(token, remote, r.status.id);
             if (!binding(error)) return false;
@@ -358,8 +359,10 @@ struct AttachmentSync::Impl {
         if (!source.valid()) return false;
         quint64 size; QString hash; FileInfo original{};
         if (!hashFile(source.fd, &size, &hash, &original, error)) return false;
+        const bool recovering = r.direction == "restore_upload";
         if (!r.status.id.isEmpty() && (r.status.total_size != size || r.status.sha256 != hash)) {
-            if (r.status.state == "published") return recordError(r, "Local bytes differ from an immutable published attachment; use a new path", error);
+            if (r.status.state == "published" || recovering)
+                return recordError(r, "Local bytes differ from an immutable published attachment; use a new path", error);
             r.direction = "restart_upload";
             if (!cancelRow(r, token, error)) return false;
             r.status.id.clear();
@@ -398,6 +401,7 @@ struct AttachmentSync::Impl {
                 || (i.state != "uploading" && i.state != "published") || (i.state == "published" && i.next_offset != size))
                 return recordError(r, "Server attachment identity or offset mismatch", error);
             r.status.offset = i.next_offset; r.status.state = i.state == "published" ? "published" : "uploading";
+            if (i.state == "published" && recovering) r.direction = "upload";
             r.status.error.clear();
             return save(r, error);
         };
@@ -409,6 +413,7 @@ struct AttachmentSync::Impl {
             const auto offset = r.status.offset;
             if (!inspectFile(source.fd, &current, error) || !same(original, current)
                 || !readChunk(source.fd, offset, qsizetype(std::min(chunkSize,size-offset)), &bytes, error)) {
+                if (recovering) return recordError(r, "Attachment changed during recovery", error);
                 QString cancelError;
                 r.direction = "restart_upload";
                 if (!cancelRow(r, token, &cancelError)) return fail(error, cancelError);
@@ -419,6 +424,7 @@ struct AttachmentSync::Impl {
                 return recordError(r, "Attachment changed during upload; retry sync", error);
             }
             if (!inspectFile(source.fd, &current, error) || !same(original, current)) {
+                if (recovering) return recordError(r, "Attachment changed during recovery", error);
                 QString cancelError; r.direction = "restart_upload";
                 if (!cancelRow(r, token, &cancelError)) return fail(error, cancelError);
                 return recordError(r, "Attachment changed during upload; retry sync", error);
@@ -644,6 +650,20 @@ bool AttachmentSync::synchronize(const QString &token, QString *error,
     // Reference counts and catalog discovery commit as one local reconciliation boundary.
     if (!m->db.transaction()) return fail(error,m->db.lastError().text());
     for (auto &r : known) {
+        if (!download_only && !m->transport->pinnedServerGeneration().isEmpty()
+            && !r.status.id.isEmpty() && !ids.contains(r.status.id) && r.status.state == "published") {
+            // A prior publication may have been lost in a server restore. The original
+            // ID and the verified local bytes can publish it again.
+            r.direction = "restore_upload";
+            r.status.state = "uploading";
+            r.status.offset = 0;
+        }
+        if (ids.contains(r.status.id) && (r.direction == "upload" || r.direction == "restore_upload")
+            && r.status.state != "cancelled" && r.status.state != "cancel_pending") {
+            r.direction = "upload";
+            r.status.state = "published";
+            r.status.offset = r.status.total_size;
+        }
         r.status.reference_count = references.value(r.status.path);
         if (!m->save(r,error)) { m->db.rollback(); return false; }
     }

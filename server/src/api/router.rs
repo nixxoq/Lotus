@@ -90,6 +90,7 @@ pub fn create_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health_check))
+        .route("/api/v1/server-state", get(super::recovery::server_state))
         .merge(auth_routes)
         .merge(device_routes)
         .merge(sync_routes)
@@ -106,5 +107,9 @@ pub fn create_router(state: AppState) -> Router {
                 tracing::debug_span!("http_request", method = %request.method(), route)
             }),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            super::recovery::fence,
+        ))
         .with_state(state)
 }

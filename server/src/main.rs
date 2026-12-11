@@ -9,14 +9,29 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["backup"] {
+        tokio::spawn(async {
+            shutdown_signal().await;
+            lotus_server::operator::cancel_backup();
+        });
+    }
+    if lotus_server::operator::command(&args)? {
+        return Ok(());
+    }
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "lotus_server=info,tower_http=info".into()),
         )
-        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .init();
 
+    let managed = lotus_server::operator::root();
+    let _instance_lock = managed
+        .as_deref()
+        .map(lotus_server::operator::serving_lock)
+        .transpose()?;
     let mut config = ServerConfig::from_env()?;
     tracing::info!(
         bind_address = %config.bind_address,
@@ -25,18 +40,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
     );
 
     let db = Database::open(&config.database_path)?;
+    if let Some(root) = &managed {
+        lotus_server::operator::save_config(root, &config)?;
+    }
     let addr: SocketAddr = config.bind_address.parse()?;
     let listener = TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     config.bind_address = bound.to_string();
-    let app = create_router(AppState::new(db, config));
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
     tracing::info!(%bound, "Server listening");
 
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        state.shutdown();
+    })
     .await?;
 
     tracing::info!("Server shut down gracefully");

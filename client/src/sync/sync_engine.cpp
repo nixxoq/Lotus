@@ -50,6 +50,12 @@ int SyncEngine::flushPendingQueue(int batch_size, bool respect_backoff, QString 
         if (out_error) *out_error = QStringLiteral("No sync transport configured");
         return 0;
     }
+    const auto recovery = m_queue.pendingReplicaRecovery();
+    if (!m_queue.lastError().isEmpty() || !recovery.isEmpty()) {
+        if (out_error) *out_error = m_queue.lastError().isEmpty()
+            ? QStringLiteral("Server recovery is waiting for remote document state") : m_queue.lastError();
+        return 0;
+    }
 
     QString token;
     {
@@ -99,7 +105,11 @@ int SyncEngine::flushPendingQueue(int batch_size, bool respect_backoff, QString 
             } else {
                 // Record failure with bounded retry and exponential backoff
                 if (out_error) *out_error = res.error_message;
-                if (!m_queue.markFailed(item.change_id, res.error_message)) {
+                const bool stale = res.error_message == QStringLiteral("SERVER_RESTORED")
+                    || res.error_message == QStringLiteral("CLIENT_UPGRADE_REQUIRED");
+                const bool retained = stale ? m_queue.revertToPending(item.change_id)
+                                            : m_queue.markFailed(item.change_id, res.error_message);
+                if (!retained) {
                     if (out_error) *out_error += QStringLiteral(": ") + m_queue.lastError();
                     m_queue.revertToPending(item.change_id);
                 }
@@ -122,13 +132,7 @@ bool SyncEngine::pullAndApplyRemoteDeltas(const QString &document_id,
                                          QString *out_error) {
     if (out_applied_count) *out_applied_count = 0;
     if (out_error) out_error->clear();
-    if (!m_transport) {
-        if (out_error) *out_error = QStringLiteral("No sync transport configured");
-        return false;
-    }
-
-    // Read durable persisted cursor from SQLite
-    int64_t after_id = m_queue.getDocumentCursor(document_id);
+    const auto cursor = m_queue.getDocumentCursor(document_id);
     if (!m_queue.lastError().isEmpty()) {
         if (out_error) *out_error = m_queue.lastError();
         return false;
@@ -139,101 +143,121 @@ bool SyncEngine::pullAndApplyRemoteDeltas(const QString &document_id,
         return false;
     }
     if (mapping && (mapping->server_id.isEmpty() || mapping->deleted)) return true;
-    const QString remote_id = mapping ? mapping->server_id : document_id;
+    return pullUpdates(mapping ? mapping->server_id : document_id, cursor,
+        [&](const QByteArray &update, qint64 id) {
+            if (!doc.mutateAndCommit([&](SynchronizedDocument &candidate) {
+                candidate.applyUpdate({update.begin(), update.end()});
+                const auto snapshot = candidate.encodeUpdate();
+                return m_queue.commitRemoteCheckpoint(document_id,
+                    QByteArray(reinterpret_cast<const char *>(snapshot.data()), snapshot.size()), id, out_error);
+            })) return false;
+            if (out_applied_count) ++*out_applied_count;
+            return true;
+        }, out_error);
+}
 
-    QString token;
-    {
-        std::lock_guard<std::mutex> lock(m_state_mutex);
-        token = m_auth_token;
-    }
+bool SyncEngine::recoverReplica(const QString &generation, const QString &local_id,
+                                const QString &remote_id, SynchronizedDocument &document,
+                                int *pulled, QString *error,
+                                const std::function<bool(const QString &, QString *)> &preserve_read_only) {
+    try {
+        auto restored = SynchronizedDocument::create();
+        qint64 cursor = 0;
+        int count = 0;
+        if (!pullUpdates(remote_id, 0, [&](const QByteArray &update, qint64 id) {
+                restored.applyUpdate({update.begin(), update.end()});
+                cursor = id;
+                ++count;
+                return true;
+            }, error)) return false;
 
-    int total_applied = 0;
-    bool has_more = true;
-    int bootstrap_retries = 0;
-
-    // Follow pagination until all pages of remote deltas are retrieved and applied
-    while (has_more) {
-        PullResult res = m_transport->pullDeltas(token, remote_id, after_id, 100);
-        if (!res.success) {
-            if (res.http_status == 409 && res.error_message == QStringLiteral("SNAPSHOT_REQUIRED") &&
-                ++bootstrap_retries <= 3) continue;
-            if (out_error) *out_error = res.error_message;
-            return false;
-        }
-        bootstrap_retries = 0;
-        if (res.bootstrap_through || !res.bootstrap_snapshot.isEmpty()) {
-            if (res.bootstrap_through <= after_id || res.bootstrap_snapshot.isEmpty() ||
-                res.has_more || !res.deltas.isEmpty()) {
-                if (out_error) *out_error = QStringLiteral("Invalid snapshot boundary");
+        const auto serverVector = restored.stateVector();
+        const auto serverSnapshot = restored.encodeUpdate();
+        const auto serverText = restored.getText();
+        SynchronizedDocument::validateSnapshot(
+            QByteArray(reinterpret_cast<const char *>(serverSnapshot.data()), serverSnapshot.size()));
+        if (!document.mutateAndCommit([&](SynchronizedDocument &candidate) {
+            // The note can close and reopen while its server state is downloaded.
+            // Preserve edits committed by the new owner before replacing the checkpoint.
+            const auto previous = m_queue.getDocumentSnapshot(local_id);
+            if (previous.isEmpty() || !m_queue.lastError().isEmpty()) {
+                if (error) *error = m_queue.lastError().isEmpty()
+                    ? QStringLiteral("Missing durable local replica") : m_queue.lastError();
                 return false;
             }
-            try {
-                SynchronizedDocument::validateSnapshot(res.bootstrap_snapshot);
-                const auto committed = doc.mutateAndCommit([&](SynchronizedDocument &candidate) {
-                    candidate.applyUpdate({res.bootstrap_snapshot.begin(), res.bootstrap_snapshot.end()});
-                    const auto merged = candidate.encodeUpdate();
-                    return m_queue.commitRemoteCheckpoint(document_id,
-                        QByteArray(reinterpret_cast<const char *>(merged.data()), merged.size()),
-                        res.bootstrap_through, out_error);
-                });
-                if (!committed) return false;
-                after_id = res.bootstrap_through;
-                ++total_applied;
-                if (out_applied_count) *out_applied_count = total_applied;
-            } catch (const std::exception &error) {
-                if (out_error) *out_error = QString::fromUtf8(error.what());
-                return false;
-            }
-            continue;
-        }
-
-        if (res.deltas.isEmpty()) {
-            if (res.has_more) {
-                if (out_error) *out_error = QStringLiteral("Remote pagination made no progress");
-                return false;
-            }
-            break;
-        }
-
-        for (const auto &delta : res.deltas) {
-            if (delta.delta_id <= after_id) {
-                if (out_error) *out_error = QStringLiteral("Remote delta IDs are not strictly increasing");
-                return false;
-            }
-                std::vector<uint8_t> update_data(delta.delta_bytes.begin(), delta.delta_bytes.end());
-                try {
-                    // Yrs update application is idempotent; duplicate delivery is a no-op
-                    const bool committed = doc.mutateAndCommit([&](SynchronizedDocument &candidate) {
-                        candidate.applyUpdate(update_data);
-                        const auto snapshot = candidate.encodeUpdate();
-                        return m_queue.commitRemoteCheckpoint(document_id,
-                            QByteArray(reinterpret_cast<const char *>(snapshot.data()), snapshot.size()),
-                            delta.delta_id, out_error);
-                    });
-                    if (!committed) return false;
-                    if (!update_data.empty()) ++total_applied;
-                    if (out_applied_count) *out_applied_count = total_applied;
-                    after_id = delta.delta_id;
-                } catch (const std::exception &ex) {
-                    // Catch invalid remote update errors at the sync-cycle boundary.
-                    // Do NOT advance durable cursor for unapplied deltas; report error without crashing.
-                    if (out_applied_count) {
-                        *out_applied_count = total_applied;
-                    }
-                    if (out_error) {
-                        *out_error = QString::fromUtf8(ex.what());
-                    }
+            candidate.applyUpdate({previous.begin(), previous.end()});
+            if (preserve_read_only) {
+                const auto localText = candidate.getText();
+                if (localText != serverText && !preserve_read_only(QString::fromStdString(localText), error))
                     return false;
-                }
+                const QByteArray snapshot(reinterpret_cast<const char *>(serverSnapshot.data()), serverSnapshot.size());
+                if (!m_queue.commitReplicaRecovery(generation, local_id, cursor, previous, snapshot, {},
+                                                   candidate.clientId(), error, true)) return false;
+                candidate = std::move(restored);
+                return true;
+            }
+            candidate.applyUpdate(serverSnapshot);
+            const auto difference = candidate.encodeUpdate(serverVector);
+            const auto snapshot = candidate.encodeUpdate();
+            const QByteArray localSnapshot(reinterpret_cast<const char *>(snapshot.data()), snapshot.size());
+            SynchronizedDocument::validateSnapshot(localSnapshot);
+            // State vectors track inserted structures only. Yrs still emits deletions for
+            // an equal state vector, so only the canonical empty update can be omitted.
+            const QByteArray update = difference == std::vector<uint8_t>{0, 0}
+                ? QByteArray() : QByteArray(reinterpret_cast<const char *>(difference.data()), difference.size());
+            return m_queue.commitReplicaRecovery(generation, local_id, cursor, previous, localSnapshot,
+                                                 update, candidate.clientId(), error);
+        })) return false;
+        *pulled += count;
+        return true;
+    } catch (const std::exception &exception) {
+        if (error) *error = QString::fromUtf8(exception.what());
+        return false;
+    }
+}
+
+bool SyncEngine::pullUpdates(const QString &remote_id, qint64 after_id,
+                             const std::function<bool(const QByteArray &, qint64)> &consume,
+                             QString *error) {
+    const auto fail = [&](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!m_transport) return fail(QStringLiteral("No sync transport configured"));
+
+    const auto token = authToken();
+    int bootstrap_retries = 0;
+    try {
+        for (;;) {
+            const auto page = m_transport->pullDeltas(token, remote_id, after_id, 100);
+            if (!page.success) {
+                if (page.http_status == 409 && page.error_message == QStringLiteral("SNAPSHOT_REQUIRED")
+                    && ++bootstrap_retries <= 3) continue;
+                return fail(page.error_message);
+            }
+            bootstrap_retries = 0;
+            if (page.bootstrap_through || !page.bootstrap_snapshot.isEmpty()) {
+                if (page.bootstrap_through <= after_id || page.bootstrap_snapshot.isEmpty()
+                    || page.has_more || !page.deltas.isEmpty())
+                    return fail(QStringLiteral("Invalid snapshot boundary"));
+                SynchronizedDocument::validateSnapshot(page.bootstrap_snapshot);
+                if (!consume(page.bootstrap_snapshot, page.bootstrap_through)) return false;
+                after_id = page.bootstrap_through;
+                continue;
+            }
+            if (page.deltas.isEmpty() && page.has_more)
+                return fail(QStringLiteral("Remote pagination made no progress"));
+            for (const auto &delta : page.deltas) {
+                if (delta.delta_id <= after_id)
+                    return fail(QStringLiteral("Remote delta IDs are not strictly increasing"));
+                if (!consume(delta.delta_bytes, delta.delta_id)) return false;
+                after_id = delta.delta_id;
+            }
+            if (!page.has_more) return true;
         }
-
-        has_more = res.has_more;
+    } catch (const std::exception &exception) {
+        return fail(QString::fromUtf8(exception.what()));
     }
-
-    if (out_applied_count) {
-        *out_applied_count = total_applied;
-    }
-    return true;
 }
 
 bool SyncEngine::syncDocument(const QString &vault_id,

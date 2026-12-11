@@ -166,7 +166,10 @@ HttpSyncTransport::HttpSyncTransport(const QUrl &base_url, int timeout_ms)
 
 void HttpSyncTransport::setBaseUrl(const QUrl &base_url) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_base_url == base_url) return;
     m_base_url = base_url;
+    m_server_generation.reset();
+    cancelPendingRequests();
 }
 
 QUrl HttpSyncTransport::baseUrl() const {
@@ -188,6 +191,34 @@ void HttpSyncTransport::cancelPendingRequests() {
     m_cancellation_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
+HttpSyncTransport::ServerState HttpSyncTransport::serverState() const {
+    const auto response = request("GET", QStringLiteral("/api/v1/server-state"),
+                                  {}, {}, {}, {}, 4096);
+    const auto header = QString::fromLatin1(response.headers.value("x-lotus-generation"));
+    if (response.status == 404 && header.isEmpty()) return {}; // Before the recovery protocol.
+    if (!response.error.isEmpty()) return {{}, false, response.error};
+    QJsonObject root;
+    if (!object(response.body, &root)
+        || !validUuid(header)
+        || root["generation"].toString() != header
+        || !integer(root["restore_protocol"], 1, 1)
+        || !root["restored"].isBool())
+        return {{}, false, malformedResponse};
+    return {header, root["restored"].toBool(), {}};
+}
+
+void HttpSyncTransport::pinServerGeneration(const QString &generation) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_server_generation == generation) return;
+    m_server_generation = generation;
+    cancelPendingRequests();
+}
+
+QString HttpSyncTransport::pinnedServerGeneration() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_server_generation.value_or(QString{});
+}
+
 HttpSyncTransport::HttpResponse HttpSyncTransport::request(const QByteArray &method,
                                                           const QString &path,
                                                           const QString &auth_token,
@@ -200,10 +231,24 @@ HttpSyncTransport::HttpResponse HttpSyncTransport::request(const QByteArray &met
         return {0, {}, QStringLiteral("Request canceled"), {}};
     QUrl url;
     int timeout_ms;
+    std::optional<QString> serverGeneration;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         url = m_base_url;
         timeout_ms = m_timeout_ms;
+        serverGeneration = m_server_generation;
+    }
+    const bool versioned = path.startsWith(QStringLiteral("/api/"))
+        && !path.startsWith(QStringLiteral("/api/v1/auth/"))
+        && path != QStringLiteral("/api/v1/server-state");
+    if (versioned && !serverGeneration) {
+        const auto state = serverState();
+        if (!state.error.isEmpty()) return {0, {}, state.error, {}};
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_cancellation_generation.load(std::memory_order_relaxed) != generation)
+            return {0, {}, QStringLiteral("Request canceled"), {}};
+        if (!m_server_generation) m_server_generation = state.generation;
+        serverGeneration = m_server_generation;
     }
     url.setPath(path);
     url.setQuery(query);
@@ -220,6 +265,8 @@ HttpSyncTransport::HttpResponse HttpSyncTransport::request(const QByteArray &met
             ? QByteArray("application/json") : content_type);
     if (!auth_token.isEmpty())
         networkRequest.setRawHeader("Authorization", (QStringLiteral("Bearer ") + auth_token).toUtf8());
+    if (versioned && !serverGeneration->isEmpty())
+        networkRequest.setRawHeader("X-Lotus-Generation", serverGeneration->toLatin1());
     auto *reply = manager.sendCustomRequest(networkRequest, method, body);
     reply->setReadBufferSize(64 * 1024);
     QEventLoop loop;
@@ -263,6 +310,8 @@ HttpSyncTransport::HttpResponse HttpSyncTransport::request(const QByteArray &met
     if (!reply->isFinished()) loop.exec();
     read();
     if (!aborted.isEmpty()) return {0, {}, aborted, {}};
+    if (m_cancellation_generation.load(std::memory_order_relaxed) != generation)
+        return {0, {}, QStringLiteral("Request canceled"), {}};
 
     HttpResponse response;
     response.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -276,6 +325,14 @@ HttpSyncTransport::HttpResponse HttpSyncTransport::request(const QByteArray &met
         response.error = errorMessage(response.body, reply->errorString());
     else if (response.status < 200 || response.status >= 300)
         response.error = errorMessage(response.body, QStringLiteral("HTTP status %1").arg(response.status));
+    if (versioned && response.status != 0 && !serverGeneration->isEmpty()
+        && response.headers.value("x-lotus-generation") != serverGeneration->toLatin1()) {
+        // A restore can happen between requests in a paginated pull or chunk upload.
+        // A response from another generation must never be consumed as an acknowledgement.
+        response.status = 409;
+        response.body.clear();
+        response.error = QStringLiteral("SERVER_RESTORED");
+    }
     return response;
 }
 
@@ -514,9 +571,10 @@ HttpSyncTransport::SharingReply HttpSyncTransport::sharingRequest(const QByteArr
 
 HttpSyncTransport::VaultList HttpSyncTransport::listVaults(const QString &auth_token) {
     const auto reply = sharingRequest("GET", QStringLiteral("vaults"), auth_token);
-    if (!reply.error.isEmpty()) return {{}, reply.error};
-    if (reply.status != 200 || !reply.data.isArray()) return {{}, malformedResponse};
+    if (!reply.error.isEmpty()) return {{}, reply.error, reply.status};
+    if (reply.status != 200 || !reply.data.isArray()) return {{}, malformedResponse, reply.status};
     VaultList result;
+    result.http_status = reply.status;
     QSet<QString> seen;
     for (const auto value : reply.data.array()) {
         const auto entry = value.toObject();

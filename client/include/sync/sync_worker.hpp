@@ -59,6 +59,9 @@ signals:
     void syncCompleted(int flushed_count, int pulled_count);
     void syncFailed(const QString &error_message);
     void membershipCheckNeeded();
+    void liveGenerationChanged(const QString &generation, bool ready);
+    void restoredRoleChanged(const QString &role);
+    void readOnlyReplicaRecovered(const QString &document_id, const QString &preserved_path);
     void remoteDeltasApplied(const QString &document_id);
     void documentMetadataChanged(const QString &document_id, const QString &old_path,
                                  const QString &new_path, bool deleted);

@@ -77,6 +77,7 @@ QByteArray readFile(const QString &path) {
 class EnrollmentTransport final : public HttpSyncTransport {
 public:
     explicit EnrollmentTransport(const QUrl &url = endpoint) : HttpSyncTransport(url) {}
+    [[nodiscard]] ServerState serverState() const override { return {}; }
 
     struct Attempt {
         QString vault;

@@ -1,0 +1,27 @@
+name: lotus
+services:
+  server:
+    image: lotus-server:${LOTUS_IMAGE_TAG:-0.1.0}
+    build:
+      context: ./server
+      args:
+        LOTUS_REVISION: ${LOTUS_REVISION:-unknown}
+    environment:
+      LOTUS_DATA_DIR: /data
+      LOTUS_BIND_ADDRESS: 0.0.0.0:8080
+      LOTUS_PUBLIC_URL: ${LOTUS_PUBLIC_URL:-http://127.0.0.1:${LOTUS_PORT:-8080}}
+      LOTUS_TRUSTED_PROXIES: ${LOTUS_TRUSTED_PROXIES:-}
+    ports:
+      - "127.0.0.1:${LOTUS_PORT:-8080}:8080"
+    volumes:
+      - server-data:/data
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+volumes:
+  server-data:

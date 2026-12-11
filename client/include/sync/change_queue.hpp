@@ -5,6 +5,7 @@
 #include <QString>
 #include <QByteArray>
 #include <QList>
+#include <QMap>
 #include <QSqlDatabase>
 #include <functional>
 #include <mutex>
@@ -53,6 +54,10 @@ struct DocumentMove {
     QString local_id;
     QString source_path;
     QString destination_path;
+};
+
+struct RecoveredDocumentMetadata {
+    bool deleted{};
 };
 
 struct RenameLinkUpdate {
@@ -106,6 +111,15 @@ public:
     bool acknowledgeRevision(const QString &id, const QString &author, qint64 sequence);
     bool bindRemoteVault(const QString &endpoint, const QString &vault_id,
                          QString *out_error = nullptr);
+    [[nodiscard]] QString serverGeneration();
+    bool stageServerGeneration(const QString &generation, const QString &vault_id,
+        bool recovering, bool writable, const QMap<QString, RecoveredDocumentMetadata> &remote,
+        QString *out_error);
+    [[nodiscard]] QStringList pendingReplicaRecovery();
+    bool commitReplicaRecovery(const QString &generation, const QString &document_id, qint64 cursor,
+        const QByteArray &previous_snapshot, const QByteArray &snapshot, const QByteArray &difference,
+        quint64 client_id, QString *out_error, bool read_only = false);
+    bool finishReplicaRecovery(const QString &document_id);
     bool ensureInitialSnapshot(const QString &vault_id, const QString &local_id,
                                quint64 client_id, QString *out_error = nullptr);
     bool retryFailedChanges();
@@ -191,7 +205,8 @@ private:
     bool transactionLocked(const std::function<bool()> &operation, QString *out_error);
     bool enqueueChangeLocked(const QString &vault_id, const QString &document_id,
                              const QByteArray &delta_blob, quint64 client_id,
-                             QString *out_change_id, bool is_initial = false);
+                             QString *out_change_id, bool is_initial = false,
+                             const QString &key_prefix = {});
     bool setDocumentCursorLocked(const QString &document_id, int64_t cursor);
     bool setDocumentSnapshotLocked(const QString &document_id, const QByteArray &snapshot);
     bool commitRenameLinksLocked(const QString &move_id);
